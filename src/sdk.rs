@@ -129,6 +129,7 @@ pub fn install(root: &Path, pkg: &Package, emit: &mut dyn FnMut(Event)) -> Resul
     fs::create_dir_all(&dest).map_err(io)?;
     if ext == "tar.gz" {
         extract_tar_gz(&zip_path, &dest)?;
+        flatten_single_dir(&dest).map_err(io)?;
     } else {
         extract(&zip_path, &dest)?;
     }
@@ -161,6 +162,62 @@ fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
     } else {
         Err(format!("o tar falhou: {}", String::from_utf8_lossy(&out.stderr).trim()))
     }
+}
+
+/// O JDK para Linux vem como `.tar.gz` com uma pasta raiz (`jdk-21.0.x+y/`), que precisa sumir para
+/// `jdk/21/bin/java` existir. Pacotes com mais de uma entrada na raiz (jdtls) ficam como estão.
+fn flatten_single_dir(dest: &Path) -> std::io::Result<()> {
+    let entries: Vec<_> = fs::read_dir(dest)?.collect::<Result<_, _>>()?;
+    let [only] = entries.as_slice() else { return Ok(()) };
+    if !only.file_type()?.is_dir() {
+        return Ok(());
+    }
+    // Renomeia antes, para um filho com o mesmo nome da pasta não colidir com ela.
+    let wrapper = dest.join(".raiz-do-pacote");
+    fs::rename(only.path(), &wrapper)?;
+    for child in fs::read_dir(&wrapper)? {
+        let child = child?;
+        fs::rename(child.path(), dest.join(child.file_name()))?;
+    }
+    fs::remove_dir(&wrapper)
+}
+
+/// `true` se o link simbólico em `rel`, apontando para `target`, continua dentro da pasta do pacote.
+#[cfg(unix)]
+fn link_stays_inside(rel: &Path, target: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = rel.components().count() as i64 - 1;
+    for c in target.components() {
+        match c {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => depth -= 1,
+            _ => return false,
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Cria os links simbólicos do zip (o NDK do Linux depende deles). Fica para o fim da extração, para
+/// nenhum arquivo ser gravado através de um link.
+#[cfg(unix)]
+fn create_links(dest: &Path, links: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
+    let base = fs::canonicalize(dest)?;
+    for (rel, target) in links {
+        let path = dest.join(rel);
+        let Some(parent) = path.parent() else { continue };
+        if !link_stays_inside(rel, target) {
+            continue;
+        }
+        fs::create_dir_all(parent)?;
+        if fs::canonicalize(parent)?.starts_with(&base) {
+            std::os::unix::fs::symlink(target, &path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Grava o `package.xml` que o sdkmanager grava; sem ele o AGP não reconhece o pacote instalado.
@@ -348,6 +405,8 @@ fn extract(zip_path: &Path, dest: &Path) -> Result<(), String> {
     // Os zips do Google trazem uma única pasta raiz (`android-15/`, `x86/`…), que o
     // sdkmanager descarta: o conteúdo vai direto para a pasta do pacote.
     let strip = common_root(&mut zip);
+    #[cfg(unix)]
+    let mut links = Vec::new();
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         // enclosed_name rejeita caminhos que escapam do destino (zip-slip).
@@ -359,6 +418,13 @@ fn extract(zip_path: &Path, dest: &Path) -> Result<(), String> {
             },
             None => rel,
         };
+        #[cfg(unix)]
+        if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
+            let mut to = String::new();
+            entry.read_to_string(&mut to).map_err(|e| e.to_string())?;
+            links.push((rel, PathBuf::from(to)));
+            continue;
+        }
         let target = dest.join(rel);
         if entry.is_dir() {
             fs::create_dir_all(&target).map_err(|e| e.to_string())?;
@@ -379,6 +445,8 @@ fn extract(zip_path: &Path, dest: &Path) -> Result<(), String> {
             fs::set_permissions(&target, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
         }
     }
+    #[cfg(unix)]
+    create_links(dest, &links).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -407,6 +475,43 @@ mod tests {
         assert_eq!(fs::read(out.join("plugins").join("a.jar")).unwrap(), b"conteudo");
         assert_eq!(fs::read(out.join("config.ini")).unwrap(), b"x=1");
         assert!(extract_tar_gz(&base.join("nao-existe.tar.gz"), &out).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_single_wrapper_folder_is_removed_after_the_tar() {
+        let base = std::env::temp_dir().join(format!("emptyide-flat-{}", std::process::id()));
+        fs::create_dir_all(base.join("jdk-21+1/bin")).unwrap();
+        fs::write(base.join("jdk-21+1/bin/java"), b"x").unwrap();
+        fs::write(base.join("jdk-21+1/release"), b"y").unwrap();
+        flatten_single_dir(&base).unwrap();
+        assert!(base.join("bin/java").is_file() && base.join("release").is_file());
+        assert!(!base.join("jdk-21+1").exists() && !base.join(".raiz-do-pacote").exists());
+        // Com duas entradas na raiz (jdtls) nada muda.
+        flatten_single_dir(&base).unwrap();
+        assert!(base.join("bin/java").is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zip_symlinks_become_links_and_cannot_escape() {
+        let base = std::env::temp_dir().join(format!("emptyide-link-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let archive = base.join("p.zip");
+        let mut w = zip::ZipWriter::new(File::create(&archive).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("raiz/bin/clang-20", opts.unix_permissions(0o755)).unwrap();
+        w.write_all(b"binario").unwrap();
+        w.add_symlink("raiz/bin/clang", "clang-20", opts).unwrap();
+        w.add_symlink("raiz/bin/fora", "../../../etc/passwd", opts).unwrap();
+        w.finish().unwrap();
+        let out = base.join("out");
+        fs::create_dir_all(&out).unwrap();
+        extract(&archive, &out).unwrap();
+        assert_eq!(fs::read_link(out.join("bin/clang")).unwrap(), PathBuf::from("clang-20"));
+        assert_eq!(fs::read(out.join("bin/clang")).unwrap(), b"binario");
+        assert!(out.join("bin/fora").symlink_metadata().is_err(), "link para fora do pacote não é criado");
         let _ = fs::remove_dir_all(base);
     }
 
