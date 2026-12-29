@@ -66,7 +66,7 @@ fn panel_taps_and_types_into_the_real_app() {
     let mut emu = avd::launch(&root, &name, &avd::Launch::new(true, port)).unwrap();
     let result = (|| -> Result<(), String> {
         avd::wait_boot(&root, &mut emu, port, Duration::from_secs(300))?;
-        avd::run_apk(&root, port, &apk, "com.exemplo.painel", &mut |_| {})?;
+        avd::run_apk(&root, &avd::serial(port), &apk, "com.exemplo.painel", &mut |_| {})?;
         wait_for(&root, port, "Cliques: 0", 30)?;
 
         let mut p = Panel { ctx: egui::Context::default(), view: SimulatorView::default(), root: root.clone(), port };
@@ -103,7 +103,7 @@ fn panel_taps_and_types_into_the_real_app() {
         println!("RESULTADO Backspace: ol");
 
         if let Ok(path) = std::env::var("EMPTYIDE_SHOT") {
-            avd::screenshot(&root, port, Path::new(&path))?;
+            avd::screenshot(&root, &avd::serial(port), Path::new(&path))?;
         }
         p.view.stop();
         Ok(())

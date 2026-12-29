@@ -99,6 +99,8 @@ impl App {
             note(ui, "Usa um servidor de linguagem em segundo plano, que pode ocupar até 1 GB de memória.");
         });
         theme::card(ui, "Onde você vai testar", |ui| {
+            ui.checkbox(&mut self.setup.phone, "No meu celular, por cabo USB");
+            note(ui, "O mais leve: só o adb. Ative a \"Depuração USB\" nas opções do desenvolvedor do celular.");
             ui.checkbox(&mut self.setup.emulator, "Num emulador, neste computador");
             note(ui, "Pesado: baixa centenas de MB, usa mais de 1,5 GB de memória e esquenta a máquina.");
             if self.setup.emulator {
@@ -342,12 +344,12 @@ mod tests {
         app.sdk_root = root.clone();
         app.installed = sdk::installed(&root);
         app.catalog_rx = None;
-        app.catalog.packages = vec![pkg("cmdline-tools;19.0", Kind::CmdlineTools), pkg("emulator", Kind::Emulator)];
-        app.setup = Setup { build: false, autocomplete: false, emulator: false, cmdline: true, ..Setup::default() };
+        app.catalog.packages = vec![pkg("platform-tools", Kind::PlatformTools), pkg("emulator", Kind::Emulator)];
+        app.setup = Setup { build: false, autocomplete: false, ..Setup::default() };
         app.disk.invalidate();
 
         let paths = |app: &App| app.plan().into_iter().map(|p| p.path).collect::<Vec<_>>();
-        assert_eq!(paths(&app), ["cmdline-tools;19.0"], "sem marcar o emulador, ele não entra");
+        assert_eq!(paths(&app), ["platform-tools"], "só o celular: nada de emulador");
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.disk.total() == 0 {

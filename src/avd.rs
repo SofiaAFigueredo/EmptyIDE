@@ -181,10 +181,53 @@ pub fn adb(root: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Captura a tela do emulador como PNG (`adb exec-out screencap -p`).
-pub fn screenshot(root: &Path, port: u16, out: &Path) -> Result<(), String> {
+/// Um aparelho que o adb do app enxerga (celular por USB ou emulador).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Device {
+    pub serial: String,
+    /// `device` (pronto), `unauthorized`, `offline`, `no permissions`…
+    pub state: String,
+    pub model: String,
+}
+
+impl Device {
+    pub fn is_phone(&self) -> bool {
+        !self.serial.starts_with("emulator-")
+    }
+
+    pub fn ready(&self) -> bool {
+        self.state == "device"
+    }
+
+    /// Nome para a interface.
+    pub fn title(&self) -> &str {
+        if self.model.is_empty() { &self.serial } else { &self.model }
+    }
+}
+
+/// Interpreta a saída de `adb devices -l`.
+pub fn parse_devices(out: &str) -> Vec<Device> {
+    out.lines()
+        .skip_while(|l| !l.starts_with("List of devices"))
+        .skip(1)
+        .filter_map(|line| {
+            let (serial, rest) = line.trim().split_once(char::is_whitespace)?;
+            let rest = rest.trim_start();
+            let state = if rest.starts_with("no permissions") { "no permissions" } else { rest.split_whitespace().next()? };
+            let model = rest.split_whitespace().find_map(|w| w.strip_prefix("model:")).unwrap_or_default().replace('_', " ");
+            Some(Device { serial: serial.to_owned(), state: state.to_owned(), model })
+        })
+        .collect()
+}
+
+pub fn devices(root: &Path) -> Result<Vec<Device>, String> {
+    adb(root, &["devices", "-l"]).map(|out| parse_devices(&out))
+}
+
+/// Captura a tela do aparelho como PNG (`adb exec-out screencap -p`).
+pub fn screenshot(root: &Path, serial: &str, out: &Path) -> Result<(), String> {
     let mut cmd = adb_command(root);
-    cmd.args(["-s", &serial(port), "exec-out", "screencap", "-p"]);
+    cmd.args(["-s", serial, "exec-out", "screencap", "-p"]);
     let o = cmd.output().map_err(|e| e.to_string())?;
     if !o.status.success() || !o.stdout.starts_with(&[0x89, b'P', b'N', b'G']) {
         return Err(format!("screencap falhou: {}", String::from_utf8_lossy(&o.stderr).trim()));
@@ -192,25 +235,24 @@ pub fn screenshot(root: &Path, port: u16, out: &Path) -> Result<(), String> {
     fs::write(out, o.stdout).map_err(|e| e.to_string())
 }
 
-pub fn is_booted(root: &Path, port: u16) -> bool {
-    adb(root, &["-s", &serial(port), "shell", "getprop", "sys.boot_completed"]).is_ok_and(|o| o == "1")
+pub fn is_booted(root: &Path, serial: &str) -> bool {
+    adb(root, &["-s", serial, "shell", "getprop", "sys.boot_completed"]).is_ok_and(|o| o == "1")
 }
 
-/// Instala o APK e abre o app. Falha com uma mensagem clara se o emulador ainda não terminou o boot.
-pub fn run_apk(root: &Path, port: u16, apk: &Path, package: &str, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let serial = serial(port);
-    if !is_booted(root, port) {
-        return Err(format!("o emulador {serial} ainda não terminou de iniciar (ou não está rodando)"));
+/// Instala o APK e abre o app. Falha com uma mensagem clara se o aparelho não estiver pronto.
+pub fn run_apk(root: &Path, serial: &str, apk: &Path, package: &str, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
+    if !is_booted(root, serial) {
+        return Err(format!("o aparelho {serial} não está pronto (ainda iniciando ou desconectado)"));
     }
     // Em emulador sem janela a tela costuma estar apagada, e o app abriria "no escuro".
-    let _ = adb(root, &["-s", &serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"]);
+    let _ = adb(root, &["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"]);
     on_line(&format!("Instalando {} em {serial}…", apk.display()));
-    let out = adb(root, &["-s", &serial, "install", "-r", &apk.to_string_lossy()])?;
+    let out = adb(root, &["-s", serial, "install", "-r", &apk.to_string_lossy()])?;
     if !out.contains("Success") {
         return Err(format!("a instalação falhou: {out}"));
     }
     on_line(&format!("Abrindo {package}…"));
-    let out = adb(root, &["-s", &serial, "shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])?;
+    let out = adb(root, &["-s", serial, "shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])?;
     if out.contains("No activities found") || out.contains("monkey aborted") {
         return Err(format!("não consegui abrir {package}: {out}"));
     }
@@ -274,6 +316,22 @@ mod tests {
             license: String::new(),
             package_xml: String::new(),
         }
+    }
+
+    #[test]
+    fn reads_the_device_list() {
+        let out = "* daemon started successfully\nList of devices attached\n\
+                   RQ8N70ABCDE            device usb:1-2 product:a52 model:SM_A525M device:a52q transport_id:1\n\
+                   emulator-5554          offline transport_id:2\n\
+                   0123456789ABCDEF       unauthorized usb:1-3 transport_id:3\n\
+                   ????????????           no permissions (missing udev rules?); see [http://x]\n\n";
+        let d = parse_devices(out);
+        assert_eq!(d.len(), 4);
+        assert_eq!((d[0].title(), d[0].ready(), d[0].is_phone()), ("SM A525M", true, true));
+        assert_eq!((d[1].state.as_str(), d[1].is_phone()), ("offline", false));
+        assert_eq!(d[2].state, "unauthorized");
+        assert_eq!(d[3].state, "no permissions");
+        assert!(parse_devices("").is_empty());
     }
 
     #[test]

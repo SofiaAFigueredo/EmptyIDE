@@ -122,9 +122,9 @@ impl Drop for Stream {
 }
 
 impl Stream {
-    fn start(root: &Path, port: u16) -> Result<Self, String> {
+    fn start(root: &Path, serial: &str) -> Result<Self, String> {
         let mut cmd = avd::adb_command(root);
-        cmd.args(["-s", &avd::serial(port), "logcat", "-v", "threadtime"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.args(["-s", serial, "logcat", "-v", "threadtime"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", avd::adb_path(root).display()))?;
         let out = child.stdout.take().ok_or("sem saída do adb")?;
         let (tx, rx) = mpsc::channel();
@@ -175,12 +175,12 @@ impl LogcatView {
         self.stream.is_some()
     }
 
-    pub fn connect(&mut self, root: &Path, port: u16) {
+    pub fn connect(&mut self, root: &Path, serial: &str) {
         self.disconnect();
-        match Stream::start(root, port) {
+        match Stream::start(root, serial) {
             Ok(s) => {
                 self.stream = Some(s);
-                self.status = format!("Conectado a {}", avd::serial(port));
+                self.status = format!("Conectado a {serial}");
             }
             Err(e) => self.status = format!("Erro: {e}"),
         }
@@ -222,11 +222,11 @@ impl LogcatView {
         }
     }
 
-    pub fn clear(&mut self, root: &Path, port: Option<u16>) {
+    pub fn clear(&mut self, root: &Path, serial: Option<&str>) {
         self.entries.clear();
         self.dirty = true;
-        if let Some(p) = port {
-            let _ = avd::adb(root, &["-s", &avd::serial(p), "logcat", "-c"]);
+        if let Some(serial) = serial {
+            let _ = avd::adb(root, &["-s", serial, "logcat", "-c"]);
         }
     }
 
@@ -235,19 +235,19 @@ impl LogcatView {
         self.dirty = false;
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, port: Option<u16>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, serial: Option<&str>) {
         ui.horizontal(|ui| {
             if self.connected() {
                 if ui.button("Desconectar").clicked() {
                     self.disconnect();
                 }
-            } else if ui.add_enabled(port.is_some(), egui::Button::new("Conectar")).on_disabled_hover_text("Inicie um emulador na aba Dispositivos").clicked()
-                && let Some(p) = port
+            } else if ui.add_enabled(serial.is_some(), egui::Button::new("Conectar")).on_disabled_hover_text("Ligue um celular ou inicie um emulador").clicked()
+                && let Some(serial) = serial
             {
-                self.connect(root, p);
+                self.connect(root, serial);
             }
             if ui.button("Limpar").clicked() {
-                self.clear(root, port);
+                self.clear(root, serial);
             }
             let before = (self.filter.text.clone(), self.filter.min_level);
             egui::ComboBox::from_id_salt("logcat-level")
@@ -369,7 +369,7 @@ mod tests {
         let result = (|| -> Result<(usize, Entry), String> {
             avd::wait_boot(&root, &mut child, port, std::time::Duration::from_secs(300))?;
             let mut v = LogcatView::default();
-            v.connect(&root, port);
+            v.connect(&root, &avd::serial(port));
             assert!(v.connected(), "{}", v.status);
             std::thread::sleep(std::time::Duration::from_secs(2));
             avd::adb(&root, &["-s", &avd::serial(port), "shell", "log", "-p", "w", "-t", "EmptyIDEProbe", "olá do teste"])?;

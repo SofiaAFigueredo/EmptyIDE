@@ -366,14 +366,14 @@ mod tests {
         let result = (|| -> Result<(String, std::path::PathBuf), String> {
             let t = avd::wait_boot(&root, &mut child, port, std::time::Duration::from_secs(420))?;
             println!("boot em {}s", t.as_secs());
-            avd::run_apk(&root, port, &apk, &package, &mut |l| println!("run> {l}"))?;
+            avd::run_apk(&root, &avd::serial(port), &apk, &package, &mut |l| println!("run> {l}"))?;
             std::thread::sleep(std::time::Duration::from_secs(8));
             println!("foco: {}", avd::focused_window(&root, port));
             let pid = avd::app_pid(&root, port, &package).ok_or("o app não está em execução")?;
             let shot = std::env::var("EMPTYIDE_SHOT")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| std::env::temp_dir().join("emptyide-app.png"));
-            avd::screenshot(&root, port, &shot)?;
+            avd::screenshot(&root, &avd::serial(port), &shot)?;
             Ok((pid, shot))
         })();
         avd::stop(&root, &mut child, port);

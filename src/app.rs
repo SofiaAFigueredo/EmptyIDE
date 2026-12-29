@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[path = "setup_view.rs"]
 mod setup_view;
@@ -141,6 +142,14 @@ pub struct App {
     disk: setup_view::DiskUsage,
     /// Item instalado cujo botão Remover espera a confirmação.
     confirm_remove: Option<String>,
+    /// Celulares que o adb enxerga.
+    phones: Vec<avd::Device>,
+    phones_rx: Option<Receiver<Vec<avd::Device>>>,
+    phones_at: Option<Instant>,
+    /// Aparelho escolhido para Executar, Logcat e Captura.
+    device: Option<String>,
+    /// Este app subiu o servidor adb ou o daemon do Gradle: encerrar ao sair.
+    used_adb: bool,
     focus_folder: bool,
     queue: VecDeque<Package>,
     job: Option<Job>,
@@ -211,6 +220,11 @@ impl App {
             show_setup: args.is_empty() && installed.is_empty(),
             disk: setup_view::DiskUsage::new(),
             confirm_remove: None,
+            phones: Vec::new(),
+            phones_rx: None,
+            phones_at: None,
+            device: None,
+            used_adb: false,
             focus_folder: false,
             installed,
             accepted: sdk::accepted_licenses(&sdk_root),
@@ -384,6 +398,51 @@ impl App {
         self.catalog.plan(&self.setup.kinds(), image, &|p| self.installed.get(&p.path).is_some_and(|rev| *rev == p.revision_text()))
     }
 
+    /// Atualiza a lista de celulares a cada poucos segundos, numa thread.
+    fn poll_phones(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.phones_rx
+            && let Ok(list) = rx.try_recv()
+        {
+            self.phones = list.into_iter().filter(avd::Device::is_phone).collect();
+            self.phones_rx = None;
+        }
+        if !self.setup.phone || !self.installed.contains_key("platform-tools") {
+            // Sem adb não há como falar com o aparelho: a lista antiga não vale mais.
+            self.phones.clear();
+            return;
+        }
+        const EVERY: Duration = Duration::from_secs(4);
+        ctx.request_repaint_after(EVERY);
+        if self.phones_rx.is_some() || self.phones_at.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.phones_at = Some(Instant::now());
+        self.used_adb = true;
+        let (tx, rx) = mpsc::channel();
+        self.phones_rx = Some(rx);
+        let (root, ctx) = (self.sdk_root.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(avd::devices(&root).unwrap_or_default());
+            ctx.request_repaint();
+        });
+    }
+
+    /// Onde dá para rodar o app agora, `(serial, nome)`: os celulares prontos primeiro, depois os emuladores.
+    fn targets(&self) -> Vec<(String, String)> {
+        self.phones
+            .iter()
+            .filter(|d| d.ready())
+            .map(|d| (d.serial.clone(), d.title().to_owned()))
+            .chain(self.running.iter().map(|(name, port, _)| (avd::serial(*port), name.clone())))
+            .collect()
+    }
+
+    /// O aparelho escolhido, ou o primeiro disponível.
+    fn target(&self) -> Option<String> {
+        let targets = self.targets();
+        targets.iter().find(|(s, _)| Some(s) == self.device.as_ref()).or(targets.first()).map(|(s, _)| s.clone())
+    }
+
     fn request_install(&mut self, pkgs: Vec<Package>) {
         if pkgs.iter().any(|p| !p.license.is_empty() && !self.accepted.contains(&p.license)) {
             self.pending_license = Some(pkgs);
@@ -491,6 +550,8 @@ impl App {
         }
         let versions = self.build_versions();
         let is_project = self.folder.join("settings.gradle.kts").exists();
+        let targets = self.targets();
+        let target = self.target();
         ui.horizontal_wrapped(|ui| {
             if ui.button("Novo projeto").clicked() {
                 self.new_project = Some(("Meu App".into(), "com.exemplo.meuapp".into()));
@@ -508,25 +569,37 @@ impl App {
             }
             let run_hint = if self.last_apk.is_none() {
                 "Compile o projeto antes"
-            } else if self.running.is_empty() {
-                "Inicie um emulador na aba Dispositivos"
+            } else if target.is_none() {
+                "Ligue o celular por USB ou inicie um emulador (aba Dispositivos)"
             } else {
                 "Instalando…"
             };
-            let can_run = self.last_apk.is_some() && !self.running.is_empty() && self.run_rx.is_none();
+            let can_run = self.last_apk.is_some() && target.is_some() && self.run_rx.is_none();
             // Só ganha a cor de destaque quando dá para clicar.
             let run = if can_run { theme::primary("Executar") } else { egui::Button::new("Executar") };
             if ui.add_enabled(can_run, run).on_disabled_hover_text(run_hint).clicked() {
                 self.run_app(ui.ctx());
             }
             if ui
-                .add_enabled(!self.running.is_empty() && self.run_rx.is_none(), egui::Button::new("Captura"))
-                .on_hover_text("Salva a tela do emulador como captura-AAAAMMDD-HHMMSS.png na pasta do projeto")
+                .add_enabled(target.is_some() && self.run_rx.is_none(), egui::Button::new("Captura"))
+                .on_hover_text("Salva a tela do aparelho como captura-AAAAMMDD-HHMMSS.png na pasta do projeto")
                 .clicked()
             {
                 self.screenshot(ui.ctx());
             }
         });
+        if targets.len() > 1 {
+            let current = targets.iter().find(|(s, _)| Some(s) == target.as_ref()).map_or("", |(_, n)| n.as_str());
+            egui::ComboBox::from_label("aparelho").selected_text(current).show_ui(ui, |ui| {
+                for (serial, name) in &targets {
+                    if ui.selectable_label(Some(serial) == target.as_ref(), name).clicked() {
+                        self.device = Some(serial.clone());
+                    }
+                }
+            });
+        } else if let Some((_, name)) = targets.first() {
+            ui.label(RichText::new(format!("Executa em: {name}")).small().color(MUTED));
+        }
         if let Some(apk) = &self.last_apk {
             ui.label(RichText::new(format!("APK: {}", apk.display())).small().color(MUTED));
         }
@@ -556,17 +629,48 @@ impl App {
     fn devices(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "DISPOSITIVOS");
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if self.setup.phone {
+                self.phone_section(ui);
+                ui.add_space(8.0);
+            }
             if self.setup.emulator {
                 self.avd_section(ui);
                 ui.add_space(8.0);
             }
-            if !self.setup.emulator {
-                ui.label("Você não marcou o emulador.");
+            if !self.setup.phone && !self.setup.emulator {
+                ui.label("Você não marcou onde testar o app.");
             }
             if ui.button("Escolher componentes…").clicked() {
                 self.show_setup = true;
             }
         });
+    }
+
+    fn phone_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Celular (USB)").strong().color(STRONG));
+        if !self.installed.contains_key("platform-tools") {
+            ui.label(RichText::new("Instale o adb em Componentes.").small().color(MUTED));
+            return;
+        }
+        if self.phones.is_empty() {
+            ui.label(
+                RichText::new("Nenhum celular encontrado. Ligue o cabo, ative a Depuração USB e feche outros programas que usem o adb.")
+                    .small()
+                    .color(MUTED),
+            );
+        }
+        for d in &self.phones {
+            ui.horizontal(|ui| {
+                ui.label(d.title());
+                let (text, color) = match d.state.as_str() {
+                    "device" => ("pronto", SUCCESS),
+                    "unauthorized" => ("aceite o aviso na tela do celular", WARNING),
+                    "no permissions" => ("sem permissão de USB (faltam regras udev)", ERROR),
+                    other => (other, WARNING),
+                };
+                ui.label(RichText::new(text).small().color(color));
+            });
+        }
     }
 
     fn avd_section(&mut self, ui: &mut egui::Ui) {
@@ -693,10 +797,13 @@ impl App {
         });
     }
 
-    /// Instala o APK compilado no primeiro emulador em execução e abre o app.
+    /// Instala o APK compilado no aparelho escolhido e abre o app.
     fn run_app(&mut self, ctx: &egui::Context) {
-        self.show_sim = !self.separate_window;
-        let (Some(apk), Some(&(_, port, _))) = (self.last_apk.clone(), self.running.first()) else { return };
+        let (Some(apk), Some(serial)) = (self.last_apk.clone(), self.target()) else { return };
+        // O painel do simulador só mostra emuladores; no celular, a tela é a dele.
+        if serial.starts_with("emulator-") {
+            self.show_sim = !self.separate_window;
+        }
         let Some(package) = project::application_id(&self.folder) else {
             self.log.push("Não achei o applicationId em app/build.gradle.kts.".into());
             return;
@@ -705,7 +812,7 @@ impl App {
         let (root, ctx) = (self.sdk_root.clone(), ctx.clone());
         self.run_rx = Some(rx);
         std::thread::spawn(move || {
-            let r = avd::run_apk(&root, port, &apk, &package, &mut |l| {
+            let r = avd::run_apk(&root, &serial, &apk, &package, &mut |l| {
                 let _ = tx.send(RunMsg::Line(l.to_owned()));
                 ctx.request_repaint();
             });
@@ -1177,14 +1284,14 @@ impl App {
     }
 
     fn screenshot(&mut self, ctx: &egui::Context) {
-        let Some(&(_, port, _)) = self.running.first() else { return };
+        let Some(serial) = self.target() else { return };
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let out = self.folder.join(format!("captura-{secs}.png"));
         let (tx, rx) = mpsc::channel();
         let (root, ctx) = (self.sdk_root.clone(), ctx.clone());
         self.run_rx = Some(rx);
         std::thread::spawn(move || {
-            let r = avd::screenshot(&root, port, &out);
+            let r = avd::screenshot(&root, &serial, &out);
             if r.is_ok() {
                 let _ = tx.send(RunMsg::Line(format!("Captura salva em {}", out.display())));
             }
@@ -1753,12 +1860,17 @@ impl eframe::App for App {
         self.ac.shutdown();
         self.logcat.disconnect();
         self.sim.stop();
+        // Nada fica ocupando memória depois de fechar (um emulador aberto continua, e precisa do adb).
+        if self.used_adb && self.running.is_empty() {
+            let _ = avd::adb(&self.sdk_root, &["kill-server"]);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         self.poll(ctx);
+        self.poll_phones(ctx);
         self.sync_language_servers(ctx);
         self.handle_shortcuts(ctx);
         self.poll_search();
@@ -1829,8 +1941,8 @@ impl eframe::App for App {
                 match self.bottom {
                     Bottom::Output => self.output_view(ui),
                     Bottom::Logcat => {
-                        let port = self.running.first().map(|(_, p, _)| *p);
-                        self.logcat.ui(ui, &self.sdk_root, port);
+                        let serial = self.target();
+                        self.logcat.ui(ui, &self.sdk_root, serial.as_deref());
                     }
                     Bottom::Problems => self.problems_view(ui, &problems),
                     Bottom::Terminal => {

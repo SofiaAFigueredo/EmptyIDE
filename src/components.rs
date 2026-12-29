@@ -17,6 +17,8 @@ pub struct Setup {
     pub language: Language,
     /// Compilar o app neste computador (JDK, Gradle, plataforma e build-tools).
     pub build: bool,
+    /// Testar num celular ligado por USB (só o adb: nada de emulador).
+    pub phone: bool,
     /// Testar no emulador (emulador, adb e uma imagem de sistema).
     pub emulator: bool,
     pub autocomplete: bool,
@@ -28,12 +30,13 @@ pub struct Setup {
 }
 
 impl Default for Setup {
-    /// Criar, compilar e rodar no emulador, sem os pacotes que a maioria dos apps não usa.
+    /// A instalação mais leve que ainda cria e testa um app: compilar e rodar no próprio celular.
     fn default() -> Self {
         Self {
             language: Language::Kotlin,
             build: true,
-            emulator: true,
+            phone: true,
+            emulator: false,
             autocomplete: true,
             native: false,
             sources: false,
@@ -52,7 +55,8 @@ impl Setup {
         let autocomplete = |lang: Language| self.autocomplete && self.language == lang;
         let wanted = [
             (self.build, &[Kind::Jdk, Kind::Gradle, Kind::Platform, Kind::BuildTools][..]),
-            (self.emulator, &[Kind::PlatformTools, Kind::Emulator]),
+            (self.phone || self.emulator, &[Kind::PlatformTools]),
+            (self.emulator, &[Kind::Emulator]),
             (autocomplete(Language::Java), &[Kind::Jdk, Kind::JavaLs]),
             (autocomplete(Language::Kotlin), &[Kind::Jdk, Kind::KotlinLs]),
             (self.native, &[Kind::Ndk, Kind::Cmake]),
@@ -74,8 +78,8 @@ impl Setup {
             Language::Java => "java",
         };
         format!(
-            "language={language}\nbuild={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\n",
-            self.build, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline
+            "language={language}\nbuild={}\nphone={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\n",
+            self.build, self.phone, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline
         )
     }
 
@@ -86,6 +90,7 @@ impl Setup {
             match key.trim() {
                 "language" => s.language = if value.trim() == "java" { Language::Java } else { Language::Kotlin },
                 "build" => s.build = on,
+                "phone" => s.phone = on,
                 "emulator" => s.emulator = on,
                 "autocomplete" => s.autocomplete = on,
                 "native" => s.native = on,
@@ -106,6 +111,7 @@ impl Setup {
         let has = |kind: Kind| installed.keys().any(|p| Kind::of_path(p) == Some(kind));
         if has(Kind::Emulator) {
             s.emulator = true;
+            s.phone = false;
         }
         s.native = has(Kind::Ndk);
         s.sources = has(Kind::Sources);
@@ -160,7 +166,7 @@ mod tests {
     use super::*;
 
     fn only(f: impl FnOnce(&mut Setup)) -> Vec<Kind> {
-        let mut s = Setup { build: false, emulator: false, autocomplete: false, ..Setup::default() };
+        let mut s = Setup { build: false, phone: false, autocomplete: false, ..Setup::default() };
         f(&mut s);
         s.kinds()
     }
@@ -168,6 +174,7 @@ mod tests {
     #[test]
     fn each_choice_asks_only_for_what_it_needs() {
         assert!(only(|_| {}).is_empty());
+        assert_eq!(only(|s| s.phone = true), [Kind::PlatformTools]);
         assert_eq!(only(|s| s.emulator = true), [Kind::PlatformTools, Kind::Emulator]);
         assert_eq!(only(|s| s.native = true), [Kind::Ndk, Kind::Cmake]);
         assert_eq!(only(|s| s.autocomplete = true), [Kind::Jdk, Kind::KotlinLs]);
@@ -181,9 +188,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_has_no_native_tools() {
+    fn the_default_has_no_emulator_and_no_native_tools() {
         let kinds = Setup::default().kinds();
-        assert_eq!(kinds, [Kind::Jdk, Kind::Gradle, Kind::Platform, Kind::BuildTools, Kind::PlatformTools, Kind::Emulator, Kind::KotlinLs]);
+        assert_eq!(kinds, [Kind::Jdk, Kind::Gradle, Kind::Platform, Kind::BuildTools, Kind::PlatformTools, Kind::KotlinLs]);
     }
 
     #[test]
@@ -193,8 +200,8 @@ mod tests {
         let installed: BTreeMap<String, String> =
             [("emulator", "1.0.0"), ("ndk;28.0.1", "28.0.1")].into_iter().map(|(a, b)| (a.to_owned(), b.to_owned())).collect();
         let inferred = Setup::load(&root, &installed);
-        assert!(inferred.emulator && inferred.native && !inferred.sources);
-        let mine = Setup { language: Language::Java, emulator: false, ..Setup::default() };
+        assert!(inferred.emulator && inferred.native && !inferred.phone && !inferred.sources);
+        let mine = Setup { language: Language::Java, emulator: true, ..Setup::default() };
         mine.save(&root).unwrap();
         assert_eq!(Setup::load(&root, &installed), mine);
         let _ = fs::remove_dir_all(root);
@@ -202,11 +209,11 @@ mod tests {
 
     #[test]
     fn says_which_installed_packages_are_not_needed() {
-        let s = Setup { emulator: false, ..Setup::default() };
+        let s = Setup::default();
         let none = Catalog::default();
         assert_eq!(s.removable_reason("emulator", &none), Some("não usado nas suas escolhas"));
         assert_eq!(s.removable_reason("system-images;android-24;default;x86", &none), Some("não usado nas suas escolhas"));
-        assert_eq!(s.removable_reason("jdk;21", &none), None);
+        assert_eq!(s.removable_reason("platform-tools", &none), None);
         assert_eq!(label("system-images;android-24;default;x86"), "Imagem android-24 · default · x86");
     }
 }

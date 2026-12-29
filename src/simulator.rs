@@ -100,7 +100,7 @@ impl SimulatorView {
         let (root, ctx) = (root.to_owned(), ctx.clone());
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(300);
-            while !avd::is_booted(&root, port) {
+            while !avd::is_booted(&root, &avd::serial(port)) {
                 if Instant::now() > deadline {
                     let _ = tx.send(Err("o emulador não terminou de iniciar em 5 minutos".into()));
                     ctx.request_repaint();

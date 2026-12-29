@@ -24,13 +24,21 @@ perguntas e baixa apenas o que as respostas pedem. Dá para mudar quando quiser.
 |---|---|
 | Compilar neste computador | JDK (Eclipse Temurin 21), Gradle 9.8.2, plataforma e build-tools |
 | Autocomplete (Kotlin ou Java) | só o servidor da linguagem escolhida (e o JDK) |
+| Testar no celular por USB | só o adb (~8 MB) |
 | Testar no emulador | emulador (~435 MB), adb e a imagem que você escolher |
 | Código C/C++ | NDK e CMake |
 | Código-fonte do Android / linha de comando | os respectivos pacotes |
 
 A mesma tela mostra quanto cada item ocupa em disco, marca o que não é usado pelas suas escolhas ou é
-versão antiga, e deixa **remover** (inclusive o cache do Gradle). O padrão cria, compila e roda no
-emulador, sem NDK, código-fonte nem ferramentas de linha de comando.
+versão antiga, e deixa **remover** (inclusive o cache do Gradle). O padrão é o mais leve que ainda cria e
+testa um app: Kotlin, compilar e rodar no próprio celular, sem emulador.
+
+## Testar no celular
+
+Ative a **Depuração USB** no celular, ligue o cabo e aceite o aviso na tela dele. O celular aparece na aba
+Dispositivos e vira o destino de **Executar**, **Captura** e **Logcat**. O app usa o próprio servidor adb
+(porta 5038): se outro adb (por exemplo o de outra ferramenta) estiver aberto, feche-o. No Linux pode ser
+preciso instalar as regras udev do Android. A tela ao vivo dentro do app vale só para emuladores.
 
 ## Criar e compilar um projeto
 
@@ -68,6 +76,7 @@ botão **Compactar imagens** faz o mesmo nas já instaladas. Medido nas três im
 - [x] Casca estilo VS Code: barra de atividades, barra lateral, abas, painel de saída, barra de status
 - [x] Explorador de arquivos e editor de texto com abas (Ctrl+S salva)
 - [x] Componentes: instalar só o que vai usar, ver o espaço em disco e remover
+- [x] Rodar, capturar e ver o Logcat num celular por USB
 - [x] Gerenciador de download do emulador com escolha da imagem
 - [x] Syntax highlight (Kotlin, Java, XML) e números de linha
 - [x] Criar, iniciar, parar e excluir AVDs

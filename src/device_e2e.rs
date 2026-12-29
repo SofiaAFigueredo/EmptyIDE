@@ -90,7 +90,7 @@ fn simulates_an_app_in_action() {
     let mut emu = avd::launch(&root, &name, &avd::Launch::new(true, port)).unwrap();
     let result = (|| -> Result<(), String> {
         avd::wait_boot(&root, &mut emu, port, Duration::from_secs(300))?;
-        avd::run_apk(&root, port, &apk, "com.exemplo.sim", &mut |l| println!("run> {l}"))?;
+        avd::run_apk(&root, &avd::serial(port), &apk, "com.exemplo.sim", &mut |l| println!("run> {l}"))?;
         let mut sim = Simulator::start(&root, port)?;
 
         // 1. Tela ao vivo.
