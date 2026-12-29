@@ -301,7 +301,7 @@ mod tests {
     #[ignore = "inicia o jdtls (precisa do JDK e do servidor instalados)"]
     fn java_completion_with_the_real_jdtls() {
         let root = crate::sdk::default_root();
-        assert!(installed(&root, Lang::Java), "instale o jdtls pelo app (perfil Completa)");
+        assert!(installed(&root, Lang::Java), "instale o jdtls pelo app, em Componentes (Java com autocomplete)");
         let project = tmp("jdtls-proj");
         std::fs::create_dir_all(project.join("src")).unwrap();
         let file = project.join("src/Main.java");
@@ -326,7 +326,7 @@ mod tests {
     #[ignore = "inicia o kotlin-language-server (precisa do JDK e do servidor instalados)"]
     fn kotlin_completion_with_the_real_server() {
         let root = crate::sdk::default_root();
-        assert!(installed(&root, Lang::Kotlin), "instale o servidor Kotlin pelo app (perfil Completa)");
+        assert!(installed(&root, Lang::Kotlin), "instale o servidor de Kotlin pelo app, em Componentes (Kotlin com autocomplete)");
         let project = tmp("kls-proj");
         let file = project.join("Main.kt");
         // `lista.ma`: o servidor devolve no máximo 75 itens e as extensões (map, filter…) ficam depois do
@@ -356,7 +356,7 @@ mod tests {
     #[ignore = "inicia o jdtls e o kotlin-language-server"]
     fn android_classes_are_suggested() {
         let root = crate::sdk::default_root();
-        assert!(android_jar(&root).is_some(), "instale a plataforma Android (perfil Completa)");
+        assert!(android_jar(&root).is_some(), "instale a plataforma Android pelo app, em Componentes");
         for (lang, file, code) in [
             (Lang::Java, "app/src/main/java/com/exemplo/Main.java", "package com.exemplo;
 

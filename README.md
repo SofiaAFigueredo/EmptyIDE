@@ -215,7 +215,15 @@ reserva até 1 GB de memória). Não há ir-para-definição.
 ```bash
 cargo run --release
 cargo test
-cargo test -- --ignored   # testes que usam a rede, o Gradle e o emulador (veja os comentários de cada um)
+```
+
+`cargo test` é o teste do dia a dia. Os outros ficam marcados como ignorados porque dependem do que está
+instalado: rodar `cargo test -- --ignored` sem os componentes faz a maioria falhar. Para
+rodar um deles, instale antes pelo app (em Componentes) o que o teste usa (alguns também
+pedem variáveis `EMPTYIDE_*`, ditas no comentário) e chame pelo nome:
+
+```bash
+cargo test gradle_errors_become_problems -- --ignored --nocapture
 ```
 
 ## Marcas

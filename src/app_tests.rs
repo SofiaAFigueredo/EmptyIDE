@@ -1,5 +1,5 @@
 //! Testes de interface sem janela: o egui roda quadros com eventos de teclado simulados, e o editor fala
-//! com os servidores de linguagem reais (precisam estar instalados: perfil Completa).
+//! com os servidores de linguagem reais (precisam estar instalados pelo app, em Componentes).
 
 use super::*;
 use eframe::egui::{Event, Key, Modifiers};
