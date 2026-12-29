@@ -1,6 +1,6 @@
 # EmptyIDE
 
-Ambiente leve para criar apps Android™, escrito em Rust, com interface inspirada no VS Code.
+Ambiente leve para criar apps Android™, escrito em Rust, com visual escuro e moderno.
 O binário de release tem cerca de 6 MB.
 
 ## O que o app faz

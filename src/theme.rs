@@ -3,6 +3,9 @@
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, RichText, Stroke};
 use std::sync::Arc;
 
+/// O nome que aparece na janela. Os dados continuam na pasta `EmptyIDE`.
+pub const APP_NAME: &str = "EmptyIDE";
+
 /// Fundo do editor e da tela inicial.
 pub const BG: Color32 = Color32::from_rgb(0x17, 0x18, 0x22);
 /// Menu, barras laterais, painel inferior e barra de status.
@@ -91,8 +94,9 @@ pub fn apply(ctx: &egui::Context) {
         }
         w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
         w.inactive.weak_bg_fill = INPUT;
-        w.inactive.bg_fill = INPUT;
-        w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+        // O fundo e a borda das caixas de marcar precisam aparecer sobre os cartões.
+        w.inactive.bg_fill = Color32::from_rgb(0x2c, 0x2f, 0x43);
+        w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x41, 0x46, 0x62));
         w.hovered.weak_bg_fill = HOVER;
         w.hovered.bg_fill = HOVER;
         w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x46, 0x4b, 0x68));

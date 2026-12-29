@@ -1,5 +1,5 @@
-//! Interface no estilo VS Code: barra de atividades, barra lateral, abas de editor,
-//! painel inferior e barra de status.
+//! O estado do app e o que cada painel mostra. A moldura da janela (menu, navegação, abas, painel
+//! inferior e status) fica em `shell.rs`.
 
 use crate::autocomplete::{self, Manager as AutoComplete, Popup};
 use crate::avd;
@@ -7,6 +7,7 @@ use crate::diagnostics;
 use crate::catalog::{self, Catalog, Kind, Package};
 use crate::components::{Language, Setup};
 use crate::highlight;
+use crate::icons::{self, Icon};
 use crate::logcat::LogcatView;
 use crate::terminal::Terminal;
 use crate::lsp;
@@ -19,7 +20,7 @@ use crate::simulator::SimulatorView;
 use crate::toolchain;
 use crate::sdk::{self, Event};
 use crate::thermal;
-use crate::theme::{self, ACCENT, BG, BORDER, ERROR, MUTED, SIDEBAR, STRONG, SUCCESS, WARNING};
+use crate::theme::{self, ACCENT, BG, ERROR, MUTED, SIDEBAR, STRONG, SUCCESS, WARNING};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -30,6 +31,8 @@ use std::time::{Duration, Instant};
 
 #[path = "setup_view.rs"]
 mod setup_view;
+#[path = "shell.rs"]
+mod shell;
 
 const MAX_OPEN_BYTES: u64 = 2 * 1024 * 1024;
 /// Acima disso o realce é desligado, porque o texto é re-analisado a cada quadro.
@@ -140,6 +143,10 @@ pub struct App {
     setup: Setup,
     /// A tela Componentes está no lugar do editor.
     show_setup: bool,
+    /// A tela inicial está no lugar do editor.
+    show_home: bool,
+    /// O painel inferior está aberto.
+    bottom_open: bool,
     disk: setup_view::DiskUsage,
     /// Item instalado cujo botão Remover espera a confirmação.
     confirm_remove: Option<String>,
@@ -249,6 +256,8 @@ impl App {
             setup: Setup::load(&sdk_root, &installed),
             // Na primeira vez, a primeira pergunta é o que instalar.
             show_setup: args.is_empty() && installed.is_empty(),
+            show_home: args.is_empty(),
+            bottom_open: true,
             disk: setup_view::DiskUsage::new(),
             confirm_remove: None,
             phones: Vec::new(),
@@ -504,6 +513,7 @@ impl App {
 
     fn open_file(&mut self, path: &Path) {
         self.show_setup = false;
+        self.show_home = false;
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.active = i;
             return;
@@ -531,33 +541,9 @@ impl App {
         }
     }
 
-    fn activity_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("activity")
-            .exact_size(48.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(SIDEBAR))
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (view, tip) in [(View::Explorer, "Explorador"), (View::Search, "Busca nos arquivos (Ctrl+Shift+F)"), (View::Devices, "Dispositivos")] {
-                    let on = self.view == view;
-                    if activity_button(ui, on, tip, |p, c, color| draw_icon(p, c, view, color)) {
-                        self.view = view;
-                    }
-                }
-                // Os dois de baixo não trocam a barra lateral: um ocupa o editor, o outro abre o painel da direita.
-                if activity_button(ui, self.show_setup, "Componentes (o que instalar)", draw_components_icon) {
-                    self.show_setup = !self.show_setup;
-                }
-                if activity_button(ui, self.show_sim, "Simulador (tela do emulador)", draw_simulator_icon) {
-                    self.show_sim = !self.show_sim;
-                }
-            });
-    }
-
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("sidebar")
-            .default_size(300.0)
+            .default_size(280.0)
             .size_range(220.0..=640.0)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(10.0))
             .show(ui, |ui| match self.view {
@@ -568,9 +554,19 @@ impl App {
     }
 
     fn explorer(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "EXPLORADOR");
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.folder_input).desired_width(ui.available_width() - 44.0));
+            theme::section(ui, "EXPLORADOR");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icons::button(ui, Icon::FolderPlus, "Nova pasta", true, MUTED).clicked() {
+                    self.new_entry = Some(NewEntry { folder: true, name: String::new(), error: None, focus: true });
+                }
+                if icons::button(ui, Icon::FilePlus, "Novo arquivo (na pasta escolhida na árvore)", true, MUTED).clicked() {
+                    self.new_entry = Some(NewEntry { folder: false, name: String::new(), error: None, focus: true });
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.folder_input).hint_text("Pasta do projeto").desired_width(ui.available_width() - 48.0));
             if self.focus_folder {
                 r.request_focus();
                 self.focus_folder = false;
@@ -581,71 +577,8 @@ impl App {
                 self.folder = PathBuf::from(&self.folder_input);
             }
         });
-        ui.horizontal(|ui| {
-            if ui.button("Novo arquivo").on_hover_text("Cria na pasta escolhida na árvore (clique numa pasta para escolher)").clicked() {
-                self.new_entry = Some(NewEntry { folder: false, name: String::new(), error: None, focus: true });
-            }
-            if ui.button("Nova pasta").clicked() {
-                self.new_entry = Some(NewEntry { folder: true, name: String::new(), error: None, focus: true });
-            }
-        });
         if self.new_entry.is_some() {
             self.new_entry_form(ui);
-        }
-        let versions = self.build_versions();
-        let is_project = self.folder.join("settings.gradle.kts").exists();
-        let targets = self.targets();
-        let target = self.target();
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Novo projeto").clicked() {
-                self.new_project = Some(("Meu App".into(), "com.exemplo.meuapp".into()));
-            }
-            let can_build = is_project && versions.is_some() && self.build_rx.is_none();
-            let hint = if !is_project {
-                "Abra uma pasta com um projeto Android"
-            } else if versions.is_none() {
-                "Marque \"Compilar\" em Componentes e instale"
-            } else {
-                "Compilando…"
-            };
-            if ui.add_enabled(can_build, egui::Button::new("Compilar")).on_disabled_hover_text(hint).clicked() {
-                self.compile(ui.ctx());
-            }
-            let run_hint = if self.last_apk.is_none() {
-                "Compile o projeto antes"
-            } else if target.is_none() {
-                "Ligue o celular por USB ou inicie um emulador (aba Dispositivos)"
-            } else {
-                "Instalando…"
-            };
-            let can_run = self.last_apk.is_some() && target.is_some() && self.run_rx.is_none();
-            // Só ganha a cor de destaque quando dá para clicar.
-            let run = if can_run { theme::primary("Executar") } else { egui::Button::new("Executar") };
-            if ui.add_enabled(can_run, run).on_disabled_hover_text(run_hint).clicked() {
-                self.run_app(ui.ctx());
-            }
-            if ui
-                .add_enabled(target.is_some() && self.run_rx.is_none(), egui::Button::new("Captura"))
-                .on_hover_text("Salva a tela do aparelho como captura-AAAAMMDD-HHMMSS.png na pasta do projeto")
-                .clicked()
-            {
-                self.screenshot(ui.ctx());
-            }
-        });
-        if targets.len() > 1 {
-            let current = targets.iter().find(|(s, _)| Some(s) == target.as_ref()).map_or("", |(_, n)| n.as_str());
-            egui::ComboBox::from_label("aparelho").selected_text(current).show_ui(ui, |ui| {
-                for (serial, name) in &targets {
-                    if ui.selectable_label(Some(serial) == target.as_ref(), name).clicked() {
-                        self.device = Some(serial.clone());
-                    }
-                }
-            });
-        } else if let Some((_, name)) = targets.first() {
-            ui.label(RichText::new(format!("Executa em: {name}")).small().color(MUTED));
-        }
-        if let Some(apk) = &self.last_apk {
-            ui.label(RichText::new(format!("APK: {}", apk.display())).small().color(MUTED));
         }
         ui.separator();
         let mut to_open = None;
@@ -952,18 +885,28 @@ impl App {
             )
         });
         if search_all {
-            self.view = View::Search;
-            self.search.focus = true;
+            self.open_search();
         }
         if (find || replace) && !self.tabs.is_empty() {
-            self.find.open = true;
-            self.find.focus = true;
-            self.find.show_replace |= replace;
+            self.open_find(replace);
         }
         if (prev || next) && !self.find.query.is_empty() && !self.tabs.is_empty() {
             self.find.open = true;
             self.find_jump(!prev);
         }
+    }
+
+    fn open_find(&mut self, replace: bool) {
+        self.show_home = false;
+        self.show_setup = false;
+        self.find.open = true;
+        self.find.focus = true;
+        self.find.show_replace |= replace;
+    }
+
+    fn open_search(&mut self) {
+        self.go_to(View::Search);
+        self.search.focus = true;
     }
 
     /// Seleciona a ocorrência `idx` de `matches` no arquivo ativo e rola até ela.
@@ -1394,8 +1337,8 @@ impl App {
                     self.folder = target.clone();
                     let main: PathBuf = package.split('.').collect();
                     let file = if java { "MainActivity.java" } else { "MainActivity.kt" };
+                    self.go_to(View::Explorer);
                     self.open_file(&target.join("app/src/main/java").join(main).join(file));
-                    self.view = View::Explorer;
                 }
                 Err(e) => {
                     self.log.push(format!("Não criei o projeto: {e}"));
@@ -1456,47 +1399,41 @@ impl App {
         }
     }
 
+    /// A área central: as abas e, embaixo, os Componentes, a tela inicial ou o código.
     fn editor(&mut self, ui: &mut egui::Ui) {
-        if self.tabs.is_empty() {
-            self.welcome(ui);
-            return;
-        }
-        let mut close = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            for (i, t) in self.tabs.iter().enumerate() {
-                let name = t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let title = if t.dirty { format!("• {name}") } else { name };
-                let on = i == self.active;
-                let tab = egui::Frame::new().fill(if on { BG } else { SIDEBAR }).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let color = if on { STRONG } else { MUTED };
-                    if ui.add(egui::Label::new(RichText::new(title).color(color)).selectable(false).sense(egui::Sense::click())).clicked() {
-                        self.active = i;
-                    }
-                    if ui.add(egui::Button::new(RichText::new("×").color(MUTED)).frame(false)).on_hover_text("Fechar").clicked() {
-                        close = Some(i);
-                    }
-                });
-                if on {
-                    let r = tab.response.rect;
-                    ui.painter().rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 2.0)), 0.0, ACCENT);
-                }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        self.tab_bar(ui);
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 7.0;
+            if self.show_setup {
+                self.setup_page(ui);
+            } else if self.show_home || self.tabs.is_empty() {
+                self.welcome(ui);
+            } else {
+                self.code_editor(ui);
             }
         });
-        ui.separator();
-        if let Some(i) = close {
-            let t = self.tabs.remove(i);
-            if t.lsp_version > 0
-                && let Some(c) = self.ac.client(highlight::lang_for(&t.path))
-            {
-                let _ = c.did_close(&lsp::path_to_uri(&t.path));
-            }
-            self.popup = None;
-            self.pending = None;
-            self.active = self.active.min(self.tabs.len().saturating_sub(1));
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
             return;
         }
+        let t = self.tabs.remove(i);
+        if t.lsp_version > 0
+            && let Some(c) = self.ac.client(highlight::lang_for(&t.path))
+        {
+            let _ = c.did_close(&lsp::path_to_uri(&t.path));
+        }
+        self.popup = None;
+        self.pending = None;
+        if i < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+    }
+
+    fn code_editor(&mut self, ui: &mut egui::Ui) {
         if self.find.open {
             self.find_bar(ui);
         }
@@ -1727,16 +1664,15 @@ impl App {
         let summary = self.setup_summary();
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 2.0 - 130.0).max(16.0));
-            ui.label(RichText::new("EmptyIDE").size(30.0).color(STRONG));
+            ui.label(theme::title(theme::APP_NAME, 30.0));
             ui.label(RichText::new("Crie, compile e teste apps Android gastando pouco do seu computador.").color(MUTED));
             ui.add_space(18.0);
             let wide = egui::vec2(220.0, 30.0);
             if ui.add(theme::primary("Novo projeto").min_size(wide)).clicked() {
-                self.new_project = Some(("Meu App".into(), "com.exemplo.meuapp".into()));
+                self.ask_new_project();
             }
             if ui.add(egui::Button::new("Abrir pasta").min_size(wide)).clicked() {
-                self.view = View::Explorer;
-                self.focus_folder = true;
+                self.ask_folder();
             }
             if ui.add(egui::Button::new("Escolher componentes").min_size(wide)).clicked() {
                 self.show_setup = true;
@@ -1823,55 +1759,6 @@ fn char_to_byte(text: &str, char_idx: usize) -> usize {
     text.char_indices().nth(char_idx).map_or(text.len(), |(b, _)| b)
 }
 
-/// Um botão da barra de atividades; devolve `true` se foi clicado.
-fn activity_button(ui: &mut egui::Ui, on: bool, tip: &str, icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32)) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
-    let color = if on || resp.hovered() { Color32::WHITE } else { MUTED };
-    if on {
-        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(2.0, 48.0)), 0.0, ACCENT);
-    }
-    icon(ui.painter(), rect.center(), color);
-    resp.on_hover_text(tip).clicked()
-}
-
-/// Três blocos encaixados e um solto, como o ícone de extensões.
-fn draw_components_icon(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    let stroke = egui::Stroke::new(1.6, color);
-    for offset in [egui::vec2(-6.0, -4.0), egui::vec2(-6.0, 6.0), egui::vec2(4.0, 6.0), egui::vec2(6.0, -6.0)] {
-        p.rect_stroke(egui::Rect::from_center_size(c + offset, egui::vec2(9.0, 9.0)), 1.0, stroke, egui::StrokeKind::Middle);
-    }
-}
-
-/// Um celular com o triângulo de "executar" dentro.
-fn draw_simulator_icon(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    let stroke = egui::Stroke::new(1.8, color);
-    p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(16.0, 26.0)), 3.0, stroke, egui::StrokeKind::Middle);
-    let tri = vec![c + egui::vec2(-3.0, -5.0), c + egui::vec2(-3.0, 5.0), c + egui::vec2(4.0, 0.0)];
-    p.add(egui::Shape::convex_polygon(tri, color, egui::Stroke::NONE));
-}
-
-fn draw_icon(p: &egui::Painter, c: egui::Pos2, view: View, color: Color32) {
-    let stroke = egui::Stroke::new(1.8, color);
-    match view {
-        View::Explorer => {
-            let back = egui::Rect::from_center_size(c + egui::vec2(3.0, -3.0), egui::vec2(14.0, 18.0));
-            let front = egui::Rect::from_center_size(c + egui::vec2(-3.0, 3.0), egui::vec2(14.0, 18.0));
-            p.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Middle);
-            p.rect_filled(front, 1.0, SIDEBAR);
-            p.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Middle);
-        }
-        View::Search => {
-            p.circle_stroke(c + egui::vec2(-2.0, -2.0), 7.0, stroke);
-            p.line_segment([c + egui::vec2(3.0, 3.0), c + egui::vec2(10.0, 10.0)], stroke);
-        }
-        View::Devices => {
-            let phone = egui::Rect::from_center_size(c, egui::vec2(14.0, 24.0));
-            p.rect_stroke(phone, 3.0, stroke, egui::StrokeKind::Middle);
-            p.line_segment([c + egui::vec2(-3.0, 8.0), c + egui::vec2(3.0, 8.0)], stroke);
-        }
-    }
-}
-
 fn tree(ui: &mut egui::Ui, dir: &Path, to_open: &mut Option<PathBuf>, selected: &Path, on_select: &mut Option<PathBuf>, on_new: &mut Option<(PathBuf, bool)>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
@@ -1922,6 +1809,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+impl App {
+    /// Um quadro inteiro, sem depender da janela (os testes também o desenham).
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         self.poll(ctx);
@@ -1940,88 +1834,15 @@ impl eframe::App for App {
             self.save_active();
         }
 
-        let summary = self.setup_summary();
-        egui::Panel::bottom("status")
-            .exact_size(24.0)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(egui::Margin::symmetric(8, 2)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 16.0;
-                    let small = |text: String| RichText::new(text).small().color(MUTED);
-                    if ui.add(egui::Button::new(small(summary)).frame(false)).on_hover_text("Abrir Componentes").clicked() {
-                        self.show_setup = true;
-                    }
-                    if let Some(job) = &self.job {
-                        ui.label(small(format!("{}: {}", job.name, job.phase)));
-                    }
-                    let (errors, warnings) = problems::counts(problems.iter().map(|(_, p)| p));
-                    if errors + warnings > 0 {
-                        ui.label(small(format!("{errors} erro(s), {warnings} aviso(s)")));
-                    }
-                    if self.setup.autocomplete
-                        && let Some(t) = self.tabs.get(self.active)
-                        && let Some(status) = self.ac.status(&self.sdk_root, highlight::lang_for(&t.path))
-                    {
-                        ui.label(small(status));
-                    }
-                    if self.setup.economy {
-                        ui.label(small("Modo econômico".into()));
-                    }
-                    if let Some(temp) = self.guard.as_ref().and_then(thermal::Guard::temperature) {
-                        let text = match self.setup.limit() {
-                            _ if self.paused() => RichText::new(format!("Pausado para esfriar: CPU {temp} °C")).small().color(WARNING),
-                            Some(limit) => small(format!("CPU {temp} °C / máx. {limit} °C")),
-                            None => small(format!("CPU {temp} °C (vigia desligado)")),
-                        };
-                        if ui.add(egui::Button::new(text).frame(false)).on_hover_text("Mudar o limite de temperatura").clicked() {
-                            self.show_setup = true;
-                        }
-                    }
-                });
-            });
-
-        egui::Panel::bottom("output")
-            .resizable(true)
-            .default_size(160.0)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(8.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (errors, warnings) = problems::counts(problems.iter().map(|(_, p)| p));
-                    let problems_label = if errors + warnings > 0 { format!("PROBLEMAS ({errors}/{warnings})") } else { "PROBLEMAS".to_owned() };
-                    for (tab, label) in [
-                        (Bottom::Output, "SAÍDA".to_owned()),
-                        (Bottom::Problems, problems_label),
-                        (Bottom::Logcat, "LOGCAT".to_owned()),
-                        (Bottom::Terminal, "TERMINAL".to_owned()),
-                    ] {
-                        let on = self.bottom == tab;
-                        let text = RichText::new(label).small().color(if on { STRONG } else { MUTED });
-                        let r = ui.add(egui::Button::new(text).frame(false));
-                        if on {
-                            let y = r.rect.bottom() + 1.0;
-                            ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], egui::Stroke::new(1.0, ACCENT));
-                        }
-                        if r.clicked() {
-                            self.bottom = tab;
-                        }
-                    }
-                });
-                match self.bottom {
-                    Bottom::Output => self.output_view(ui),
-                    Bottom::Logcat => {
-                        let serial = self.target();
-                        self.logcat.ui(ui, &self.sdk_root, serial.as_deref());
-                    }
-                    Bottom::Problems => self.problems_view(ui, &problems),
-                    Bottom::Terminal => {
-                        let ctx = ui.ctx().clone();
-                        self.terminal.ui(ui, &self.sdk_root, &ctx);
-                    }
-                }
-            });
-
-        self.activity_bar(ui);
-        self.sidebar(ui);
+        self.menu_bar(ui);
+        self.status_bar(ui, &problems);
+        if self.bottom_open && !self.at_home() {
+            self.bottom_panel(ui, &problems);
+        }
+        self.navigation(ui);
+        if !self.show_home && !self.show_setup {
+            self.sidebar(ui);
+        }
         if self.show_sim {
             egui::Panel::right("simulator")
                 .default_size(360.0)
@@ -2040,8 +1861,7 @@ impl eframe::App for App {
         } else {
             self.sim.stop();
         }
-        let central = egui::Frame::new().fill(BG).inner_margin(8.0).stroke(egui::Stroke::new(1.0, BORDER));
-        egui::CentralPanel::default().frame(central).show(ui, |ui| if self.show_setup { self.setup_page(ui) } else { self.editor(ui) });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.editor(ui));
         self.license_window(ctx);
         self.new_project_window(ctx);
 
