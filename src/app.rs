@@ -13,6 +13,7 @@ use crate::terminal::Terminal;
 use crate::lsp;
 use crate::problems::{self, Problem};
 use crate::project;
+use crate::recent;
 use crate::files;
 use crate::search::{self, Hit};
 use crate::servers;
@@ -33,6 +34,8 @@ use std::time::{Duration, Instant};
 mod setup_view;
 #[path = "shell.rs"]
 mod shell;
+#[path = "home.rs"]
+mod home;
 
 const MAX_OPEN_BYTES: u64 = 2 * 1024 * 1024;
 /// Acima disso o realce é desligado, porque o texto é re-analisado a cada quadro.
@@ -145,6 +148,8 @@ pub struct App {
     show_setup: bool,
     /// A tela inicial está no lugar do editor.
     show_home: bool,
+    /// Projetos abertos por último, o mais recente primeiro.
+    recent: Vec<recent::Recent>,
     /// O painel inferior está aberto.
     bottom_open: bool,
     disk: setup_view::DiskUsage,
@@ -209,6 +214,11 @@ impl App {
         // `emptyide [pasta] [arquivo]` abre o projeto direto no Explorador.
         let mut app = Self::build(&cc.egui_ctx, std::env::args().skip(1).collect());
         app.start_guard(&cc.egui_ctx);
+        // Só o app de verdade grava os recentes: os testes abrem pastas temporárias.
+        if !app.show_home {
+            let folder = app.folder.clone();
+            app.remember(&folder);
+        }
         app
     }
 
@@ -257,6 +267,7 @@ impl App {
             // Na primeira vez, a primeira pergunta é o que instalar.
             show_setup: args.is_empty() && installed.is_empty(),
             show_home: args.is_empty(),
+            recent: recent::load(&sdk_root.join("recent.txt")),
             bottom_open: true,
             disk: setup_view::DiskUsage::new(),
             confirm_remove: None,
@@ -574,7 +585,8 @@ impl App {
             if (ui.button("Ir").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
                 && Path::new(&self.folder_input).is_dir()
             {
-                self.folder = PathBuf::from(&self.folder_input);
+                let folder = PathBuf::from(&self.folder_input);
+                self.open_project(&folder);
             }
         });
         if self.new_entry.is_some() {
@@ -1333,11 +1345,9 @@ impl App {
             match project::create(&target, &spec) {
                 Ok(()) => {
                     self.log.push(format!("Projeto criado em {}.", target.display()));
-                    self.folder_input = target.display().to_string();
-                    self.folder = target.clone();
                     let main: PathBuf = package.split('.').collect();
                     let file = if java { "MainActivity.java" } else { "MainActivity.kt" };
-                    self.go_to(View::Explorer);
+                    self.open_project(&target);
                     self.open_file(&target.join("app/src/main/java").join(main).join(file));
                 }
                 Err(e) => {
@@ -1407,8 +1417,10 @@ impl App {
             ui.spacing_mut().item_spacing.y = 7.0;
             if self.show_setup {
                 self.setup_page(ui);
-            } else if self.show_home || self.tabs.is_empty() {
-                self.welcome(ui);
+            } else if self.show_home {
+                self.home_page(ui);
+            } else if self.tabs.is_empty() {
+                self.empty_editor(ui);
             } else {
                 self.code_editor(ui);
             }
@@ -1659,28 +1671,45 @@ impl App {
         }
     }
 
-    /// O que aparece sem nenhum arquivo aberto.
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        let summary = self.setup_summary();
+    /// O que aparece no editor sem nenhum arquivo aberto.
+    fn empty_editor(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() / 2.0 - 130.0).max(16.0));
-            ui.label(theme::title(theme::APP_NAME, 30.0));
-            ui.label(RichText::new("Crie, compile e teste apps Android gastando pouco do seu computador.").color(MUTED));
-            ui.add_space(18.0);
-            let wide = egui::vec2(220.0, 30.0);
-            if ui.add(theme::primary("Novo projeto").min_size(wide)).clicked() {
-                self.ask_new_project();
-            }
-            if ui.add(egui::Button::new("Abrir pasta").min_size(wide)).clicked() {
-                self.ask_folder();
-            }
-            if ui.add(egui::Button::new("Escolher componentes").min_size(wide)).clicked() {
-                self.show_setup = true;
-            }
-            ui.add_space(14.0);
-            ui.label(RichText::new(summary).small().color(MUTED));
+            ui.add_space((ui.available_height() / 2.0 - 60.0).max(16.0));
+            icons::show(ui, Icon::Files, 40.0, MUTED);
+            ui.add_space(8.0);
+            ui.label(RichText::new("Escolha um arquivo no Explorador").color(MUTED));
             ui.label(RichText::new("Ctrl+S salva · Ctrl+F busca no arquivo · Ctrl+Shift+F busca no projeto").small().color(MUTED));
         });
+    }
+
+    /// Abre a pasta `path` como projeto, no Explorador.
+    fn open_project(&mut self, path: &Path) {
+        self.folder = path.to_owned();
+        self.folder_input = path.display().to_string();
+        self.explorer_sel = path.to_owned();
+        self.go_to(View::Explorer);
+        self.remember(path);
+    }
+
+    /// Põe o projeto nos recentes (pastas que não são projetos Android não entram).
+    fn remember(&mut self, path: &Path) {
+        if !["settings.gradle.kts", "settings.gradle"].iter().any(|f| path.join(f).exists()) {
+            return;
+        }
+        let Ok(path) = std::fs::canonicalize(path) else { return };
+        recent::touch(&mut self.recent, &path, recent::now());
+        self.save_recent();
+    }
+
+    fn forget_project(&mut self, path: &Path) {
+        self.recent.retain(|r| r.path != path);
+        self.save_recent();
+    }
+
+    fn save_recent(&mut self) {
+        if let Err(e) = recent::save(&self.sdk_root.join("recent.txt"), &self.recent) {
+            self.log.push(format!("Não gravei os projetos recentes: {e}"));
+        }
     }
 
     /// Mantém os servidores de linguagem em dia com os documentos abertos: inicia o da linguagem do

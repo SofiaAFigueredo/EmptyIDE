@@ -14,6 +14,7 @@ mod logcat;
 mod lsp;
 mod problems;
 mod project;
+mod recent;
 mod sdk;
 mod search;
 mod simulator;
