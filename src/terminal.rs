@@ -229,6 +229,12 @@ impl Terminal {
                     .stderr(Stdio::null())
                     .status();
             }
+            // O mesmo no Linux e no macOS: o `sh` pode deixar o programa filho vivo, segurando a saída.
+            // O processo nasce líder do próprio grupo (ver `spawn_shell`), então basta matar o grupo.
+            #[cfg(unix)]
+            if matches!(c.try_wait(), Ok(None)) {
+                let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", c.id())]).stderr(Stdio::null()).status();
+            }
             let _ = c.kill();
         }
     }
@@ -338,6 +344,11 @@ fn spawn_shell(root: &Path, cwd: &Path, line: &str) -> std::io::Result<Child> {
     let mut cmd = {
         let mut c = Command::new("sh");
         c.args(["-c", line]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
         c
     };
     cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
