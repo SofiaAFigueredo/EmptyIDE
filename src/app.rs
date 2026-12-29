@@ -5,7 +5,7 @@ use crate::autocomplete::{self, Manager as AutoComplete, Popup};
 use crate::avd;
 use crate::diagnostics;
 use crate::catalog::{self, Catalog, Kind, Package};
-use crate::components::Setup;
+use crate::components::{Language, Setup};
 use crate::highlight;
 use crate::logcat::LogcatView;
 use crate::terminal::Terminal;
@@ -1342,14 +1342,16 @@ impl App {
         let Some(create) = decision else { return };
         if create && let Some((name, package)) = self.new_project.clone() {
             let (api, bt) = versions.unwrap_or((catalog::MAX_PLATFORM_API as u32, "36.0.0".into()));
-            let spec = project::NewProject { name: &name, package: &package, compile_sdk: api, build_tools: &bt, sdk_root: &self.sdk_root };
+            let java = self.setup.language == Language::Java;
+            let spec = project::NewProject { name: &name, package: &package, compile_sdk: api, build_tools: &bt, sdk_root: &self.sdk_root, java };
             match project::create(&target, &spec) {
                 Ok(()) => {
                     self.log.push(format!("Projeto criado em {}.", target.display()));
                     self.folder_input = target.display().to_string();
                     self.folder = target.clone();
                     let main: PathBuf = package.split('.').collect();
-                    self.open_file(&target.join("app/src/main/java").join(main).join("MainActivity.kt"));
+                    let file = if java { "MainActivity.java" } else { "MainActivity.kt" };
+                    self.open_file(&target.join("app/src/main/java").join(main).join(file));
                     self.view = View::Explorer;
                 }
                 Err(e) => {

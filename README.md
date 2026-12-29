@@ -48,7 +48,7 @@ mais lento. Ele reduz o uso, mas não garante um limite de temperatura.
 
 ## Criar e compilar um projeto
 
-No Explorador, **Novo projeto** gera um app Kotlin (plugin do Android para Gradle 9.4.1, Kotlin embutido,
+No Explorador, **Novo projeto** gera um app Kotlin ou Java, conforme a escolha em Componentes (plugin do Android para Gradle 9.4.1, Kotlin embutido,
 sem AndroidX) e **Compilar** roda `gradle assembleDebug` com o JDK, o SDK e o cache do Gradle do próprio
 app, mostrando a saída no painel inferior. **Executar** instala o APK no primeiro emulador em
 execução e abre o app. Verificado de ponta a ponta: o projeto novo compila em ~1 min (depois de baixar

@@ -194,7 +194,7 @@ fn gradle_errors_become_problems() {
     let dir = std::env::temp_dir().join(format!("emptyide-gp-{}", std::process::id()));
     let api = crate::catalog::platform_api(&platform.path).unwrap();
     let bt = tools.path.split(';').nth(1).unwrap().to_owned();
-    let spec = project::NewProject { name: "Teste App", package: "com.exemplo.gp", compile_sdk: api, build_tools: &bt, sdk_root: &root };
+    let spec = project::NewProject { name: "Teste App", package: "com.exemplo.gp", compile_sdk: api, build_tools: &bt, sdk_root: &root, java: false };
     project::create(&dir, &spec).unwrap();
     let file = dir.join("app/src/main/java/com/exemplo/gp/MainActivity.kt");
     let src = std::fs::read_to_string(&file).unwrap().replace("titulo.textSize = 24f", "titulo.textSize = naoExiste");

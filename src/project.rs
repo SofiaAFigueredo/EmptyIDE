@@ -17,6 +17,8 @@ pub struct NewProject<'a> {
     pub compile_sdk: u32,
     pub build_tools: &'a str,
     pub sdk_root: &'a Path,
+    /// Modelo em Java em vez de Kotlin.
+    pub java: bool,
 }
 
 pub fn valid_package(p: &str) -> bool {
@@ -34,6 +36,10 @@ fn xml_escape(s: &str) -> String {
 
 fn kt_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")
+}
+
+fn java_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 fn write(path: &Path, body: &str) -> Result<(), String> {
@@ -89,8 +95,13 @@ pub fn create(dir: &Path, p: &NewProject) -> Result<(), String> {
         xml_escape(p.name)
     ))?;
     let src: PathBuf = pkg.split('.').collect();
-    let activity = ACTIVITY_TEMPLATE.replace("__PKG__", pkg).replace("__NAME__", &kt_escape(p.name));
-    write(&dir.join("app/src/main/java").join(src).join("MainActivity.kt"), &activity)
+    let (file, template, name) = if p.java {
+        ("MainActivity.java", JAVA_TEMPLATE, java_escape(p.name))
+    } else {
+        ("MainActivity.kt", ACTIVITY_TEMPLATE, kt_escape(p.name))
+    };
+    let activity = template.replace("__PKG__", pkg).replace("__NAME__", &name);
+    write(&dir.join("app/src/main/java").join(src).join(file), &activity)
 }
 
 /// A tela do app gerado: título, um botão que conta toques e um campo de texto. Serve para ver (e provar)
@@ -136,6 +147,53 @@ class MainActivity : Activity() {
         raiz.addView(botao)
         raiz.addView(campo)
         setContentView(raiz)
+    }
+}
+"#;
+
+/// A mesma tela em Java.
+const JAVA_TEMPLATE: &str = r#"package __PKG__;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+public class MainActivity extends Activity {
+    private int cliques = 0;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        LinearLayout raiz = new LinearLayout(this);
+        raiz.setOrientation(LinearLayout.VERTICAL);
+        raiz.setPadding(32, 48, 32, 32);
+
+        TextView titulo = new TextView(this);
+        titulo.setText("Olá, __NAME__!");
+        titulo.setTextSize(24f);
+
+        TextView contador = new TextView(this);
+        contador.setText("Cliques: 0");
+        contador.setTextSize(20f);
+
+        Button botao = new Button(this);
+        botao.setText("Toque aqui");
+        botao.setOnClickListener(v -> {
+            cliques++;
+            contador.setText("Cliques: " + cliques);
+        });
+
+        EditText campo = new EditText(this);
+        campo.setHint("Digite aqui");
+
+        raiz.addView(titulo);
+        raiz.addView(contador);
+        raiz.addView(botao);
+        raiz.addView(campo);
+        setContentView(raiz);
     }
 }
 "#;
@@ -271,7 +329,7 @@ mod tests {
     fn creates_the_expected_files_and_escapes_the_name() {
         let dir = tmp("proj");
         let sdk = tmp("sdk");
-        let p = NewProject { name: "Meu \"App\" & $x", package: "com.exemplo.app", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk };
+        let p = NewProject { name: "Meu \"App\" & $x", package: "com.exemplo.app", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk, java: false };
         create(&dir, &p).unwrap();
         for f in [
             "settings.gradle.kts",
@@ -294,10 +352,23 @@ mod tests {
     }
 
     #[test]
+    fn creates_a_java_project_when_asked() {
+        let dir = tmp("proj-java");
+        let sdk = tmp("sdk4");
+        let p = NewProject { name: "A \"b\"", package: "com.exemplo.app", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk, java: true };
+        create(&dir, &p).unwrap();
+        let java = fs::read_to_string(dir.join("app/src/main/java/com/exemplo/app/MainActivity.java")).unwrap();
+        assert!(java.starts_with("package com.exemplo.app;"));
+        assert!(java.contains("Olá, A \\\"b\\\"!"), "{java}");
+        assert!(!dir.join("app/src/main/java/com/exemplo/app/MainActivity.kt").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn reads_the_application_id_back() {
         let dir = tmp("appid");
         let sdk = tmp("sdk3");
-        let p = NewProject { name: "X", package: "com.exemplo.app", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk };
+        let p = NewProject { name: "X", package: "com.exemplo.app", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk, java: false };
         create(&dir, &p).unwrap();
         assert_eq!(application_id(&dir).as_deref(), Some("com.exemplo.app"));
         assert_eq!(application_id(&tmp("nao-existe")), None);
@@ -307,9 +378,9 @@ mod tests {
     #[test]
     fn rejects_bad_input() {
         let sdk = tmp("sdk2");
-        let bad = NewProject { name: "x", package: "Errado", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk };
+        let bad = NewProject { name: "x", package: "Errado", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk, java: false };
         assert!(create(&tmp("p2"), &bad).is_err());
-        let empty = NewProject { name: "  ", package: "com.a.b", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk };
+        let empty = NewProject { name: "  ", package: "com.a.b", compile_sdk: 37, build_tools: "37.0.0", sdk_root: &sdk, java: false };
         assert!(create(&tmp("p3"), &empty).is_err());
     }
 
@@ -318,7 +389,7 @@ mod tests {
         let api = crate::catalog::platform_api(&needed[0].path).expect("API da plataforma");
         let bt = needed[1].path.split(';').nth(1).unwrap().to_owned();
         let dir = std::env::temp_dir().join(format!("{tag}-{}", std::process::id()));
-        let p = NewProject { name: "Teste App", package: "com.exemplo.teste", compile_sdk: api, build_tools: &bt, sdk_root: root };
+        let p = NewProject { name: "Teste App", package: "com.exemplo.teste", compile_sdk: api, build_tools: &bt, sdk_root: root, java: false };
         create(&dir, &p).expect("create");
         dir
     }
