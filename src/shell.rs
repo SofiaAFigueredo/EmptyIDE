@@ -89,6 +89,14 @@ impl App {
             }
         });
         let (can_build, can_run) = (self.can_build().is_ok(), self.can_run().is_ok());
+        ui.menu_button("Navegar", |ui| {
+            if item(ui, "Busca rápida", "Ctrl+K", true) {
+                self.open_palette();
+            }
+            if item(ui, "Início", "", true) {
+                self.go_home();
+            }
+        });
         ui.menu_button("Executar", |ui| {
             if item(ui, "Compilar", "", can_build) {
                 self.compile(&ctx);
@@ -110,7 +118,7 @@ impl App {
         });
         ui.menu_button("Ajuda", |ui| {
             ui.label(RichText::new(format!("{} {}", theme::APP_NAME, env!("CARGO_PKG_VERSION"))).color(STRONG));
-            ui.label(RichText::new("Ctrl+S salva\nCtrl+F busca no arquivo\nCtrl+Shift+F busca no projeto\nCtrl+Espaço pede sugestões").small().color(MUTED));
+            ui.label(RichText::new("Ctrl+K busca rápida\nCtrl+S salva\nCtrl+F busca no arquivo\nCtrl+Shift+F busca no projeto\nCtrl+Espaço pede sugestões").small().color(MUTED));
             ui.separator();
             ui.label(RichText::new("Android é uma marca da Google LLC.\nO EmptyIDE não é afiliado ao Google.").small().color(MUTED));
         });

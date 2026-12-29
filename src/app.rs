@@ -36,6 +36,8 @@ mod setup_view;
 mod shell;
 #[path = "home.rs"]
 mod home;
+#[path = "palette.rs"]
+mod palette;
 
 const MAX_OPEN_BYTES: u64 = 2 * 1024 * 1024;
 /// Acima disso o realce é desligado, porque o texto é re-analisado a cada quadro.
@@ -150,6 +152,8 @@ pub struct App {
     show_home: bool,
     /// Projetos abertos por último, o mais recente primeiro.
     recent: Vec<recent::Recent>,
+    /// A busca rápida (Ctrl+K), quando aberta.
+    palette: Option<palette::Palette>,
     /// O painel inferior está aberto.
     bottom_open: bool,
     disk: setup_view::DiskUsage,
@@ -269,6 +273,7 @@ impl App {
             show_home: args.is_empty(),
             recent: recent::load(&sdk_root.join("recent.txt")),
             bottom_open: true,
+            palette: None,
             disk: setup_view::DiskUsage::new(),
             confirm_remove: None,
             phones: Vec::new(),
@@ -883,9 +888,13 @@ impl App {
         }
     }
 
-    /// Atalhos de busca: Ctrl+F (no arquivo), Ctrl+H (substituir), Ctrl+Shift+F (nos arquivos) e F3.
+    /// Atalhos de busca: Ctrl+K (rápida), Ctrl+F (no arquivo), Ctrl+H (substituir), Ctrl+Shift+F (nos
+    /// arquivos) e F3.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+            self.open_palette();
+        }
         // As variantes com Shift primeiro: o egui deixa um Ctrl+Shift+F também casar com Ctrl+F.
         let (search_all, find, replace, prev, next) = ctx.input_mut(|i| {
             (
@@ -1893,6 +1902,7 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.editor(ui));
         self.license_window(ctx);
         self.new_project_window(ctx);
+        self.palette_window(ctx);
 
         if self.logcat.connected() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));

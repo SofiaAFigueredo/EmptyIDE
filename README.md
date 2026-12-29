@@ -207,6 +207,8 @@ basta repetir o atalho); o import do Gradle é desligado, então o classpath é 
 biblioteca padrão e não as dependências do `build.gradle`; cada servidor é um processo Java (o jdtls
 reserva até 1 GB de memória). Não há ir-para-definição.
 
+**Ctrl+K** abre a busca rápida: comandos, projetos recentes e arquivos do projeto aberto.
+
 ## Rodar
 
 ```bash

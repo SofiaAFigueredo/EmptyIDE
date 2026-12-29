@@ -27,7 +27,11 @@ impl App {
                     ui.set_width(width);
                     ui.add_space(20.0);
                     self.hero(ui);
-                    ui.add_space(26.0);
+                    ui.add_space(12.0);
+                    if search_bar(ui, width.min(760.0)) {
+                        self.open_palette();
+                    }
+                    ui.add_space(24.0);
                     if width < TWO_COLUMNS {
                         self.recent_column(ui);
                         ui.add_space(18.0);
@@ -145,6 +149,21 @@ impl App {
             });
         });
     }
+}
+
+/// Parece uma caixa de texto; clicar abre a busca rápida.
+fn search_bar(ui: &mut egui::Ui, width: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 46.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Busca rápida"));
+    let p = ui.painter();
+    let border = if resp.hovered() { ACCENT } else { BORDER };
+    p.rect(rect, 10.0, theme::INPUT, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    icons::draw(p, Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), vec2(20.0, 20.0)), Icon::Search, TEXT);
+    p.text(rect.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, "Buscar projetos, arquivos ou comandos…", FontId::proportional(14.5), MUTED);
+    let chip = Rect::from_center_size(rect.right_center() - vec2(42.0, 0.0), vec2(62.0, 24.0));
+    p.rect_filled(chip, 6.0, HOVER);
+    p.text(chip.center(), Align2::CENTER_CENTER, "Ctrl + K", FontId::proportional(12.0), TEXT);
+    resp.on_hover_cursor(egui::CursorIcon::Text).clicked()
 }
 
 fn heading(ui: &mut egui::Ui, icon: Icon, text: &str) {
