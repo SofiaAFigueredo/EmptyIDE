@@ -17,6 +17,7 @@ use crate::servers;
 use crate::simulator::SimulatorView;
 use crate::toolchain;
 use crate::sdk::{self, Event};
+use crate::theme::{self, ACCENT, BG, BORDER, ERROR, MUTED, SIDEBAR, STRONG, SUCCESS, WARNING};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -24,12 +25,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-const BG: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
-const SIDEBAR: Color32 = Color32::from_rgb(0x25, 0x25, 0x26);
-const ACTIVITY: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-const ACCENT: Color32 = Color32::from_rgb(0x00, 0x7a, 0xcc);
-const TEXT: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc);
-const MUTED: Color32 = Color32::from_rgb(0x85, 0x85, 0x85);
 const MAX_OPEN_BYTES: u64 = 2 * 1024 * 1024;
 /// Acima disso o realce é desligado, porque o texto é re-analisado a cada quadro.
 const MAX_HIGHLIGHT_BYTES: usize = 300_000;
@@ -186,7 +181,7 @@ impl App {
 
     /// Monta o app a partir de um contexto do egui (sem janela), para os testes poderem criá-lo.
     fn build(ctx: &egui::Context, args: Vec<String>) -> Self {
-        apply_theme(ctx);
+        theme::apply(ctx);
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -416,29 +411,18 @@ impl App {
         egui::Panel::left("activity")
             .exact_size(48.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(ACTIVITY))
+            .frame(egui::Frame::new().fill(SIDEBAR))
             .show(ui, |ui| {
                 ui.add_space(6.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for (view, tip) in [(View::Explorer, "Explorador"), (View::Search, "Busca nos arquivos (Ctrl+Shift+F)"), (View::Devices, "Dispositivos")] {
                     let on = self.view == view;
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
-                    let color = if on || resp.hovered() { Color32::WHITE } else { MUTED };
-                    if on {
-                        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(2.0, 48.0)), 0.0, Color32::WHITE);
-                    }
-                    draw_icon(ui.painter(), rect.center(), view, color);
-                    if resp.on_hover_text(tip).clicked() {
+                    if activity_button(ui, on, tip, |p, c, color| draw_icon(p, c, view, color)) {
                         self.view = view;
                     }
                 }
                 // O simulador não troca a barra lateral: abre e fecha o painel da direita.
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
-                let color = if self.show_sim || resp.hovered() { Color32::WHITE } else { MUTED };
-                if self.show_sim {
-                    ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(2.0, 48.0)), 0.0, Color32::WHITE);
-                }
-                draw_simulator_icon(ui.painter(), rect.center(), color);
-                if resp.on_hover_text("Simulador (tela do dispositivo)").clicked() {
+                if activity_button(ui, self.show_sim, "Simulador (tela do dispositivo)", draw_simulator_icon) {
                     self.show_sim = !self.show_sim;
                 }
             });
@@ -446,9 +430,9 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("sidebar")
-            .default_size(340.0)
+            .default_size(300.0)
             .size_range(220.0..=640.0)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(8.0))
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(10.0))
             .show(ui, |ui| match self.view {
                 View::Explorer => self.explorer(ui),
                 View::Search => self.search_view(ui),
@@ -457,7 +441,7 @@ impl App {
     }
 
     fn explorer(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("EXPLORADOR").small().color(MUTED));
+        theme::section(ui, "EXPLORADOR");
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut self.folder_input).desired_width(ui.available_width() - 40.0));
             if (ui.button("Ir").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
@@ -502,7 +486,9 @@ impl App {
                 "Instalando…"
             };
             let can_run = self.last_apk.is_some() && !self.running.is_empty() && self.run_rx.is_none();
-            if ui.add_enabled(can_run, egui::Button::new("Executar")).on_disabled_hover_text(run_hint).clicked() {
+            // Só ganha a cor de destaque quando dá para clicar.
+            let run = if can_run { theme::primary("Executar") } else { egui::Button::new("Executar") };
+            if ui.add_enabled(can_run, run).on_disabled_hover_text(run_hint).clicked() {
                 self.run_app(ui.ctx());
             }
             if ui
@@ -540,7 +526,7 @@ impl App {
     }
 
     fn devices(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("DISPOSITIVOS").small().color(MUTED));
+        theme::section(ui, "DISPOSITIVOS");
         ui.label("Escolha a imagem do Android a baixar. O app usa o próprio SDK, em uma pasta separada.");
         ui.label(RichText::new(self.sdk_root.display().to_string()).small().color(MUTED));
         ui.separator();
@@ -553,7 +539,7 @@ impl App {
             return;
         }
         if self.catalog.packages.is_empty() {
-            ui.colored_label(Color32::LIGHT_RED, "Sem catálogo. Verifique a conexão e reabra o app.");
+            ui.colored_label(ERROR, "Sem catálogo. Verifique a conexão e reabra o app.");
             return;
         }
 
@@ -600,7 +586,7 @@ impl App {
                         );
                     }
                     if self.installed.contains_key(&p.path) {
-                        ui.label(RichText::new("instalado").small().color(Color32::LIGHT_GREEN));
+                        ui.label(RichText::new("instalado").small().color(SUCCESS));
                         if ui.small_button("remover").clicked() {
                             remove = Some(p.clone());
                         }
@@ -669,7 +655,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(name);
                 if running {
-                    ui.label(RichText::new("em execução").small().color(Color32::LIGHT_GREEN));
+                    ui.label(RichText::new("em execução").small().color(SUCCESS));
                     if ui.small_button("parar").clicked() {
                         stop = Some(name.clone());
                     }
@@ -1221,7 +1207,7 @@ impl App {
             }
         });
         if let Some(e) = &entry.error {
-            ui.colored_label(Color32::LIGHT_RED, e.clone());
+            ui.colored_label(ERROR, e.clone());
         }
         if cancel {
             self.new_entry = None;
@@ -1286,10 +1272,10 @@ impl App {
                 ui.text_edit_singleline(package);
                 ui.label(RichText::new(format!("Será criado em {}", target.display())).small().color(MUTED));
                 if versions.is_none() {
-                    ui.colored_label(Color32::LIGHT_YELLOW, "Para compilar, baixe antes o perfil Completa.");
+                    ui.colored_label(WARNING, "Para compilar, baixe antes o perfil Completa.");
                 }
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!slug.is_empty(), egui::Button::new("Criar")).clicked() {
+                    if ui.add_enabled(!slug.is_empty(), theme::primary("Criar")).clicked() {
                         decision = Some(true);
                     }
                     if ui.button("Cancelar").clicked() {
@@ -1378,16 +1364,25 @@ impl App {
         }
         let mut close = None;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
             for (i, t) in self.tabs.iter().enumerate() {
                 let name = t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let title = if t.dirty { format!("• {name}") } else { name };
-                if ui.selectable_label(i == self.active, title).clicked() {
-                    self.active = i;
+                let on = i == self.active;
+                let tab = egui::Frame::new().fill(if on { BG } else { SIDEBAR }).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let color = if on { STRONG } else { MUTED };
+                    if ui.add(egui::Label::new(RichText::new(title).color(color)).selectable(false).sense(egui::Sense::click())).clicked() {
+                        self.active = i;
+                    }
+                    if ui.add(egui::Button::new(RichText::new("×").color(MUTED)).frame(false)).on_hover_text("Fechar").clicked() {
+                        close = Some(i);
+                    }
+                });
+                if on {
+                    let r = tab.response.rect;
+                    ui.painter().rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 2.0)), 0.0, ACCENT);
                 }
-                if ui.small_button("×").clicked() {
-                    close = Some(i);
-                }
-                ui.add_space(6.0);
             }
         });
         ui.separator();
@@ -1702,6 +1697,17 @@ fn char_to_byte(text: &str, char_idx: usize) -> usize {
     text.char_indices().nth(char_idx).map_or(text.len(), |(b, _)| b)
 }
 
+/// Um botão da barra de atividades; devolve `true` se foi clicado.
+fn activity_button(ui: &mut egui::Ui, on: bool, tip: &str, icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32)) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
+    let color = if on || resp.hovered() { Color32::WHITE } else { MUTED };
+    if on {
+        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(2.0, 48.0)), 0.0, ACCENT);
+    }
+    icon(ui.painter(), rect.center(), color);
+    resp.on_hover_text(tip).clicked()
+}
+
 /// Um celular com o triângulo de "executar" dentro.
 fn draw_simulator_icon(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     let stroke = egui::Stroke::new(1.8, color);
@@ -1717,7 +1723,7 @@ fn draw_icon(p: &egui::Painter, c: egui::Pos2, view: View, color: Color32) {
             let back = egui::Rect::from_center_size(c + egui::vec2(3.0, -3.0), egui::vec2(14.0, 18.0));
             let front = egui::Rect::from_center_size(c + egui::vec2(-3.0, 3.0), egui::vec2(14.0, 18.0));
             p.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Middle);
-            p.rect_filled(front, 1.0, ACTIVITY);
+            p.rect_filled(front, 1.0, SIDEBAR);
             p.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Middle);
         }
         View::Search => {
@@ -1764,16 +1770,6 @@ fn tree(ui: &mut egui::Ui, dir: &Path, to_open: &mut Option<PathBuf>, selected: 
     }
 }
 
-fn apply_theme(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = SIDEBAR;
-    v.extreme_bg_color = BG;
-    v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = Color32::from_rgb(0x09, 0x4a, 0x7a);
-    ctx.set_visuals(v);
-}
-
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Desliga os servidores de linguagem e o logcat com educação; o `Drop` mata o que sobrar.
@@ -1801,31 +1797,32 @@ impl eframe::App for App {
         }
 
         egui::Panel::bottom("status")
-            .exact_size(22.0)
-            .frame(egui::Frame::new().fill(ACCENT).inner_margin(egui::Margin::symmetric(8, 2)))
+            .exact_size(24.0)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(egui::Margin::symmetric(8, 2)))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let installed = self.installed.len();
-                    ui.label(RichText::new(format!("SDK: {installed} pacote(s) instalado(s)")).color(Color32::WHITE).small());
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    let small = |text: String| RichText::new(text).small().color(MUTED);
+                    ui.label(small(format!("SDK: {} pacote(s) instalado(s)", self.installed.len())));
                     if let Some(job) = &self.job {
-                        ui.label(RichText::new(job.phase.clone()).color(Color32::WHITE).small());
+                        ui.label(small(job.phase.clone()));
+                    }
+                    let (errors, warnings) = problems::counts(problems.iter().map(|(_, p)| p));
+                    if errors + warnings > 0 {
+                        ui.label(small(format!("{errors} erro(s), {warnings} aviso(s)")));
                     }
                     if let Some(t) = self.tabs.get(self.active)
                         && let Some(status) = self.ac.status(&self.sdk_root, highlight::lang_for(&t.path))
                     {
-                        ui.label(RichText::new(status).color(Color32::WHITE).small());
-                    }
-                    let (errors, warnings) = problems::counts(problems.iter().map(|(_, p)| p));
-                    if errors + warnings > 0 {
-                        ui.label(RichText::new(format!("{errors} erro(s), {warnings} aviso(s)")).color(Color32::WHITE).small());
+                        ui.label(small(status));
                     }
                 });
             });
 
         egui::Panel::bottom("output")
             .resizable(true)
-            .default_size(150.0)
-            .frame(egui::Frame::new().fill(BG).inner_margin(8.0))
+            .default_size(160.0)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(8.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (errors, warnings) = problems::counts(problems.iter().map(|(_, p)| p));
@@ -1836,7 +1833,14 @@ impl eframe::App for App {
                         (Bottom::Logcat, "LOGCAT".to_owned()),
                         (Bottom::Terminal, "TERMINAL".to_owned()),
                     ] {
-                        if ui.selectable_label(self.bottom == tab, RichText::new(label).small()).clicked() {
+                        let on = self.bottom == tab;
+                        let text = RichText::new(label).small().color(if on { STRONG } else { MUTED });
+                        let r = ui.add(egui::Button::new(text).frame(false));
+                        if on {
+                            let y = r.rect.bottom() + 1.0;
+                            ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], egui::Stroke::new(1.0, ACCENT));
+                        }
+                        if r.clicked() {
                             self.bottom = tab;
                         }
                     }
@@ -1869,7 +1873,8 @@ impl eframe::App for App {
         } else {
             self.sim.stop();
         }
-        egui::CentralPanel::default().show(ui, |ui| self.editor(ui));
+        let central = egui::Frame::new().fill(BG).inner_margin(8.0).stroke(egui::Stroke::new(1.0, BORDER));
+        egui::CentralPanel::default().frame(central).show(ui, |ui| self.editor(ui));
         self.license_window(ctx);
         self.new_project_window(ctx);
 

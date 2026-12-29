@@ -17,12 +17,13 @@ mod search;
 mod simulator;
 mod servers;
 mod terminal;
+mod theme;
 mod toolchain;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 700.0])
+            .with_inner_size([1200.0, 760.0])
             .with_title("EmptyIDE"),
         ..Default::default()
     };
