@@ -82,7 +82,7 @@ fn simulates_an_app_in_action() {
     let bt = tools.path.split(';').nth(1).unwrap().to_owned();
     let spec = crate::project::NewProject { name: "Teste App", package: "com.exemplo.sim", compile_sdk: api, build_tools: &bt, sdk_root: &root };
     crate::project::create(&dir, &spec).unwrap();
-    let apk = crate::project::build(&root, &dir, "assembleDebug", &mut |_| {}).expect("build").expect("sem APK");
+    let apk = crate::project::build(&root, &dir, "assembleDebug", true, &mut |_| {}).expect("build").expect("sem APK");
 
     let name = format!("probe_sim_{}", avd::default_name(img));
     avd::create(&root, &name, img).unwrap();

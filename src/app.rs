@@ -150,6 +150,7 @@ pub struct App {
     device: Option<String>,
     /// Este app subiu o servidor adb ou o daemon do Gradle: encerrar ao sair.
     used_adb: bool,
+    used_gradle: bool,
     focus_folder: bool,
     queue: VecDeque<Package>,
     job: Option<Job>,
@@ -225,6 +226,7 @@ impl App {
             phones_at: None,
             device: None,
             used_adb: false,
+            used_gradle: false,
             focus_folder: false,
             installed,
             accepted: sdk::accepted_licenses(&sdk_root),
@@ -722,7 +724,8 @@ impl App {
         }
         if let Some(name) = start {
             let port = 5554 + 2 * self.running.len() as u16;
-            match avd::launch(&self.sdk_root, &name, &avd::Launch::new(!self.separate_window, port)) {
+            let cores = self.setup.economy.then_some(2);
+            match avd::launch(&self.sdk_root, &name, &avd::Launch { cores, ..avd::Launch::new(!self.separate_window, port) }) {
                 Ok(child) => {
                     self.log.push(format!("Iniciando {name} (console {port})."));
                     self.running.push((name, port, child));
@@ -784,11 +787,13 @@ impl App {
         }
         let (tx, rx) = mpsc::channel();
         let (root, project, ctx) = (self.sdk_root.clone(), self.folder.clone(), ctx.clone());
+        let economy = self.setup.economy;
+        self.used_gradle = true;
         self.build_problems.clear();
         self.log.push(format!("Compilando {}…", project.display()));
         self.build_rx = Some(rx);
         std::thread::spawn(move || {
-            let r = project::build(&root, &project, "assembleDebug", &mut |l| {
+            let r = project::build(&root, &project, "assembleDebug", economy, &mut |l| {
                 let _ = tx.send(BuildMsg::Line(l.to_owned()));
                 ctx.request_repaint();
             });
@@ -1861,6 +1866,9 @@ impl eframe::App for App {
         self.logcat.disconnect();
         self.sim.stop();
         // Nada fica ocupando memória depois de fechar (um emulador aberto continua, e precisa do adb).
+        if self.used_gradle && self.setup.economy {
+            project::stop_daemons(&self.sdk_root);
+        }
         if self.used_adb && self.running.is_empty() {
             let _ = avd::adb(&self.sdk_root, &["kill-server"]);
         }
@@ -1908,6 +1916,9 @@ impl eframe::App for App {
                         && let Some(status) = self.ac.status(&self.sdk_root, highlight::lang_for(&t.path))
                     {
                         ui.label(small(status));
+                    }
+                    if self.setup.economy {
+                        ui.label(small("Modo econômico".into()));
                     }
                 });
             });

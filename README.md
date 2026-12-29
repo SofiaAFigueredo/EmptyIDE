@@ -40,6 +40,12 @@ Dispositivos e vira o destino de **Executar**, **Captura** e **Logcat**. O app u
 (porta 5038): se outro adb (por exemplo o de outra ferramenta) estiver aberto, feche-o. No Linux pode ser
 preciso instalar as regras udev do Android. A tela ao vivo dentro do app vale só para emuladores.
 
+## Menos calor e memória
+
+O **modo econômico** (ligado por padrão) compila com 2 trabalhadores em prioridade baixa, encerra o daemon
+do Gradle depois de 2 minutos parado e ao fechar o app, e limita o emulador a 2 núcleos. Compilar fica
+mais lento. Ele reduz o uso, mas não garante um limite de temperatura.
+
 ## Criar e compilar um projeto
 
 No Explorador, **Novo projeto** gera um app Kotlin (plugin do Android para Gradle 9.4.1, Kotlin embutido,

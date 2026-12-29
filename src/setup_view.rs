@@ -113,6 +113,13 @@ impl App {
             ui.checkbox(&mut self.setup.sources, "Código-fonte do Android");
             ui.checkbox(&mut self.setup.cmdline, "Ferramentas de linha de comando (sdkmanager, lint)");
         });
+        theme::card(ui, "Desempenho", |ui| {
+            ui.checkbox(&mut self.setup.economy, "Modo econômico: menos calor e memória");
+            note(
+                ui,
+                "Compila com 2 trabalhadores em prioridade baixa, encerra o Gradle parado há 2 minutos e limita o emulador a 2 núcleos. Compilar fica mais lento. Não é um limite de temperatura.",
+            );
+        });
     }
 
     fn image_picker(&mut self, ui: &mut egui::Ui) {

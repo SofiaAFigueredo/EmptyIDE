@@ -27,6 +27,8 @@ pub struct Setup {
     /// Código-fonte do Android, para consulta.
     pub sources: bool,
     pub cmdline: bool,
+    /// Menos memória e calor: Gradle e emulador com poucos núcleos e prioridade baixa.
+    pub economy: bool,
 }
 
 impl Default for Setup {
@@ -41,6 +43,7 @@ impl Default for Setup {
             native: false,
             sources: false,
             cmdline: false,
+            economy: true,
         }
     }
 }
@@ -78,8 +81,8 @@ impl Setup {
             Language::Java => "java",
         };
         format!(
-            "language={language}\nbuild={}\nphone={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\n",
-            self.build, self.phone, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline
+            "language={language}\nbuild={}\nphone={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\neconomy={}\n",
+            self.build, self.phone, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline, self.economy
         )
     }
 
@@ -96,6 +99,7 @@ impl Setup {
                 "native" => s.native = on,
                 "sources" => s.sources = on,
                 "cmdline" => s.cmdline = on,
+                "economy" => s.economy = on,
                 _ => {}
             }
         }
@@ -201,7 +205,7 @@ mod tests {
             [("emulator", "1.0.0"), ("ndk;28.0.1", "28.0.1")].into_iter().map(|(a, b)| (a.to_owned(), b.to_owned())).collect();
         let inferred = Setup::load(&root, &installed);
         assert!(inferred.emulator && inferred.native && !inferred.phone && !inferred.sources);
-        let mine = Setup { language: Language::Java, emulator: true, ..Setup::default() };
+        let mine = Setup { language: Language::Java, emulator: true, economy: false, ..Setup::default() };
         mine.save(&root).unwrap();
         assert_eq!(Setup::load(&root, &installed), mine);
         let _ = fs::remove_dir_all(root);

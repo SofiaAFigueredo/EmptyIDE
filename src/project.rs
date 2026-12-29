@@ -151,29 +151,55 @@ pub fn gradle_bin(root: &Path) -> PathBuf {
         .join(if cfg!(windows) { "gradle.bat" } else { "gradle" })
 }
 
-/// Roda `gradle <task>` com JDK, SDK e cache do Gradle do app, sem tocar no ambiente do usuário.
-/// Cada linha de saída vai para `on_line`. Devolve o APK gerado, se houver.
-pub fn build(root: &Path, project: &Path, task: &str, on_line: &mut dyn FnMut(&str)) -> Result<Option<PathBuf>, String> {
-    let (jdk, gradle) = (jdk_home(root), gradle_bin(root));
-    if !gradle.exists() || !jdk.exists() {
-        return Err("JDK ou Gradle não instalados: marque \"Compilar\" em Componentes".into());
-    }
-    let mut cmd = Command::new(&gradle);
-    cmd.current_dir(project)
-        .args([task, "--console=plain"])
-        .env("JAVA_HOME", &jdk)
+/// Ambiente do Gradle do app: JDK, SDK e cache próprios, sem tocar no do usuário.
+fn gradle_env(cmd: &mut Command, root: &Path) {
+    cmd.env("JAVA_HOME", jdk_home(root))
         .env("ANDROID_HOME", root)
         .env("ANDROID_SDK_ROOT", root)
         .env("ANDROID_USER_HOME", root.join("user"))
-        .env("GRADLE_USER_HOME", root.join("gradle-home"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("GRADLE_USER_HOME", root.join("gradle-home"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
+}
+
+/// Encerra os daemons do Gradle, que ficariam horas ocupando memória. Não espera terminar.
+pub fn stop_daemons(root: &Path) {
+    let gradle = gradle_bin(root);
+    if gradle.exists() {
+        let mut cmd = Command::new(gradle);
+        gradle_env(&mut cmd, root);
+        let _ = cmd.arg("--stop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+}
+
+/// Opções do modo econômico: dois trabalhadores e daemon que morre depois de 2 minutos parado.
+pub const ECONOMY_ARGS: &[&str] = &["--max-workers=2", "-Dorg.gradle.daemon.idletimeout=120000"];
+
+/// Roda `gradle <task>` com JDK, SDK e cache do Gradle do app, sem tocar no ambiente do usuário.
+/// Cada linha de saída vai para `on_line`. Devolve o APK gerado, se houver.
+pub fn build(root: &Path, project: &Path, task: &str, economy: bool, on_line: &mut dyn FnMut(&str)) -> Result<Option<PathBuf>, String> {
+    let (jdk, gradle) = (jdk_home(root), gradle_bin(root));
+    if !gradle.exists() || !jdk.exists() {
+        return Err("JDK ou Gradle não instalados: marque \"Compilar\" em Componentes".into());
+    }
+    // Prioridade baixa no modo econômico; o daemon herda a do cliente que o inicia.
+    let mut cmd = if cfg!(unix) && economy {
+        let mut nice = Command::new("nice");
+        nice.args(["-n", "10"]).arg(&gradle);
+        nice
+    } else {
+        Command::new(&gradle)
+    };
+    gradle_env(&mut cmd, root);
+    cmd.current_dir(project)
+        .args([task, "--console=plain"])
+        .args(if economy { ECONOMY_ARGS } else { &[] })
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", gradle.display()))?;
     let (tx, rx) = mpsc::channel::<String>();
     let readers: Vec<_> = [
@@ -326,7 +352,7 @@ mod tests {
         }
         let dir = sample_project(&root, &needed, "emptyide-build");
         let mut lines = 0;
-        let apk = build(&root, &dir, "assembleDebug", &mut |l| {
+        let apk = build(&root, &dir, "assembleDebug", true, &mut |l| {
             lines += 1;
             println!("gradle> {l}");
         })
@@ -356,7 +382,7 @@ mod tests {
         let img = cat.packages.iter().find(|p| p.path == image).expect("imagem fora do catálogo");
         let needed = [cat.latest(Kind::Platform).unwrap(), cat.latest(Kind::BuildTools).unwrap()];
         let dir = sample_project(&root, &needed, "emptyide-run");
-        let apk = build(&root, &dir, "assembleDebug", &mut |_| {}).expect("build").expect("sem APK");
+        let apk = build(&root, &dir, "assembleDebug", true, &mut |_| {}).expect("build").expect("sem APK");
         let package = application_id(&dir).expect("applicationId");
 
         let name = format!("probe_run_{}", avd::default_name(img));
@@ -401,7 +427,7 @@ mod tests {
         let bad_line = src.lines().position(|l| l.contains("naoExiste")).unwrap() as u32 + 1;
 
         let mut found = Vec::new();
-        let r = build(&root, &dir, "assembleDebug", &mut |l| {
+        let r = build(&root, &dir, "assembleDebug", true, &mut |l| {
             if let Some(d) = crate::diagnostics::parse_line(l) {
                 println!("diagnostico> {d:?}");
                 found.push(d);

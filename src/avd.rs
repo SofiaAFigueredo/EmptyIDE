@@ -125,11 +125,13 @@ pub struct Launch {
     pub port: u16,
     /// Modo de renderização usado sem janela (`swiftshader_indirect`, `guest`, `angle_indirect`…).
     pub gpu: String,
+    /// Limite de núcleos (modo econômico); `None` deixa o emulador decidir.
+    pub cores: Option<u8>,
 }
 
 impl Launch {
     pub fn new(headless: bool, port: u16) -> Self {
-        Self { headless, port, gpu: "swiftshader_indirect".into() }
+        Self { headless, port, gpu: "swiftshader_indirect".into(), cores: None }
     }
 }
 
@@ -140,10 +142,20 @@ pub fn launch(root: &Path, name: &str, opts: &Launch) -> Result<Child, String> {
     }
     fs::create_dir_all(root.join("user")).map_err(|e| e.to_string())?;
     let log = fs::File::create(avd_home(root).join(format!("{name}.log"))).map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(emu);
+    // No modo econômico o emulador roda com prioridade baixa, para o resto do computador continuar usável.
+    let mut cmd = if cfg!(unix) && opts.cores.is_some() {
+        let mut nice = Command::new("nice");
+        nice.args(["-n", "10"]).arg(emu);
+        nice
+    } else {
+        Command::new(emu)
+    };
     cmd.args(["-avd", name, "-port", &opts.port.to_string(), "-no-snapshot", "-no-audio", "-no-boot-anim"]);
     if opts.headless {
         cmd.args(["-no-window", "-gpu", &opts.gpu]);
+    }
+    if let Some(cores) = opts.cores {
+        cmd.args(["-cores", &cores.to_string()]);
     }
     isolated(&mut cmd, root);
     cmd.stdin(Stdio::null())
