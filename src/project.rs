@@ -156,7 +156,7 @@ pub fn gradle_bin(root: &Path) -> PathBuf {
 pub fn build(root: &Path, project: &Path, task: &str, on_line: &mut dyn FnMut(&str)) -> Result<Option<PathBuf>, String> {
     let (jdk, gradle) = (jdk_home(root), gradle_bin(root));
     if !gradle.exists() || !jdk.exists() {
-        return Err("JDK ou Gradle não instalados: baixe o perfil Completa".into());
+        return Err("JDK ou Gradle não instalados: marque \"Compilar\" em Componentes".into());
     }
     let mut cmd = Command::new(&gradle);
     cmd.current_dir(project)

@@ -65,7 +65,7 @@ impl Manager {
             Slot::Starting(_) => format!("{name}: iniciando o servidor…"),
             Slot::Failed(e) => format!("{name}: {}", e.lines().next().unwrap_or("erro")),
             Slot::Off if servers::installed(root, lang) => format!("{name}: autocomplete desligado"),
-            Slot::Off => format!("{name}: sem autocomplete (baixe o perfil Completa)"),
+            Slot::Off => format!("{name}: sem autocomplete (instale em Componentes)"),
         })
     }
 

@@ -1,0 +1,212 @@
+//! O que a pessoa vai usar decide o que é baixado: as respostas ficam em `setup.txt`, na pasta do SDK,
+//! e daqui saem os tipos de pacote necessários.
+
+use crate::catalog::{Catalog, Kind};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Language {
+    Kotlin,
+    Java,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Setup {
+    pub language: Language,
+    /// Compilar o app neste computador (JDK, Gradle, plataforma e build-tools).
+    pub build: bool,
+    /// Testar no emulador (emulador, adb e uma imagem de sistema).
+    pub emulator: bool,
+    pub autocomplete: bool,
+    /// Código C/C++ no app (NDK e CMake).
+    pub native: bool,
+    /// Código-fonte do Android, para consulta.
+    pub sources: bool,
+    pub cmdline: bool,
+}
+
+impl Default for Setup {
+    /// Criar, compilar e rodar no emulador, sem os pacotes que a maioria dos apps não usa.
+    fn default() -> Self {
+        Self {
+            language: Language::Kotlin,
+            build: true,
+            emulator: true,
+            autocomplete: true,
+            native: false,
+            sources: false,
+            cmdline: false,
+        }
+    }
+}
+
+fn file(root: &Path) -> PathBuf {
+    root.join("setup.txt")
+}
+
+impl Setup {
+    /// Os tipos de pacote que as escolhas pedem, sem repetição (a imagem do emulador é à parte).
+    pub fn kinds(&self) -> Vec<Kind> {
+        let autocomplete = |lang: Language| self.autocomplete && self.language == lang;
+        let wanted = [
+            (self.build, &[Kind::Jdk, Kind::Gradle, Kind::Platform, Kind::BuildTools][..]),
+            (self.emulator, &[Kind::PlatformTools, Kind::Emulator]),
+            (autocomplete(Language::Java), &[Kind::Jdk, Kind::JavaLs]),
+            (autocomplete(Language::Kotlin), &[Kind::Jdk, Kind::KotlinLs]),
+            (self.native, &[Kind::Ndk, Kind::Cmake]),
+            (self.sources, &[Kind::Sources]),
+            (self.cmdline, &[Kind::CmdlineTools]),
+        ];
+        let mut out = Vec::new();
+        for kind in wanted.into_iter().filter(|w| w.0).flat_map(|w| w.1) {
+            if !out.contains(kind) {
+                out.push(*kind);
+            }
+        }
+        out
+    }
+
+    fn to_text(&self) -> String {
+        let language = match self.language {
+            Language::Kotlin => "kotlin",
+            Language::Java => "java",
+        };
+        format!(
+            "language={language}\nbuild={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\n",
+            self.build, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline
+        )
+    }
+
+    fn from_text(text: &str) -> Self {
+        let mut s = Self::default();
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let on = value.trim() == "true";
+            match key.trim() {
+                "language" => s.language = if value.trim() == "java" { Language::Java } else { Language::Kotlin },
+                "build" => s.build = on,
+                "emulator" => s.emulator = on,
+                "autocomplete" => s.autocomplete = on,
+                "native" => s.native = on,
+                "sources" => s.sources = on,
+                "cmdline" => s.cmdline = on,
+                _ => {}
+            }
+        }
+        s
+    }
+
+    /// As escolhas gravadas. Sem arquivo (versão anterior do app), deduz do que já está instalado.
+    pub fn load(root: &Path, installed: &BTreeMap<String, String>) -> Self {
+        if let Ok(text) = fs::read_to_string(file(root)) {
+            return Self::from_text(&text);
+        }
+        let mut s = Self::default();
+        let has = |kind: Kind| installed.keys().any(|p| Kind::of_path(p) == Some(kind));
+        if has(Kind::Emulator) {
+            s.emulator = true;
+        }
+        s.native = has(Kind::Ndk);
+        s.sources = has(Kind::Sources);
+        s.cmdline = has(Kind::CmdlineTools);
+        s
+    }
+
+    pub fn save(&self, root: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(root)?;
+        fs::write(file(root), self.to_text())
+    }
+
+    /// Por que um pacote instalado pode ser removido; `None` se as escolhas ainda precisam dele.
+    pub fn removable_reason(&self, path: &str, catalog: &Catalog) -> Option<&'static str> {
+        let kind = Kind::of_path(path)?;
+        if kind == Kind::SystemImage {
+            return (!self.emulator).then_some("não usado nas suas escolhas");
+        }
+        if !self.kinds().contains(&kind) {
+            return Some("não usado nas suas escolhas");
+        }
+        match catalog.latest(kind) {
+            Some(latest) if latest.path != path => Some("versão antiga"),
+            _ => None,
+        }
+    }
+}
+
+/// Nome curto de um pacote instalado, para a lista (o catálogo pode não ter mais a versão).
+pub fn label(path: &str) -> String {
+    let part = |n: usize| path.split(';').nth(n).unwrap_or("?");
+    match Kind::of_path(path) {
+        Some(Kind::Emulator) => "Emulador".into(),
+        Some(Kind::PlatformTools) => "adb (platform-tools)".into(),
+        Some(Kind::SystemImage) => format!("Imagem {} · {} · {}", part(1), part(2), part(3)),
+        Some(Kind::Platform) => format!("Plataforma {}", part(1)),
+        Some(Kind::BuildTools) => format!("Build-tools {}", part(1)),
+        Some(Kind::CmdlineTools) => "Ferramentas de linha de comando".into(),
+        Some(Kind::Sources) => format!("Código-fonte {}", part(1)),
+        Some(Kind::Ndk) => format!("NDK {}", part(1)),
+        Some(Kind::Cmake) => format!("CMake {}", part(1)),
+        Some(Kind::Jdk) => format!("JDK {}", part(1)),
+        Some(Kind::Gradle) => format!("Gradle {}", part(1)),
+        Some(Kind::JavaLs) => "Autocomplete Java".into(),
+        Some(Kind::KotlinLs) => "Autocomplete Kotlin".into(),
+        None => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn only(f: impl FnOnce(&mut Setup)) -> Vec<Kind> {
+        let mut s = Setup { build: false, emulator: false, autocomplete: false, ..Setup::default() };
+        f(&mut s);
+        s.kinds()
+    }
+
+    #[test]
+    fn each_choice_asks_only_for_what_it_needs() {
+        assert!(only(|_| {}).is_empty());
+        assert_eq!(only(|s| s.emulator = true), [Kind::PlatformTools, Kind::Emulator]);
+        assert_eq!(only(|s| s.native = true), [Kind::Ndk, Kind::Cmake]);
+        assert_eq!(only(|s| s.autocomplete = true), [Kind::Jdk, Kind::KotlinLs]);
+        assert_eq!(
+            only(|s| {
+                s.autocomplete = true;
+                s.language = Language::Java;
+            }),
+            [Kind::Jdk, Kind::JavaLs]
+        );
+    }
+
+    #[test]
+    fn the_default_has_no_native_tools() {
+        let kinds = Setup::default().kinds();
+        assert_eq!(kinds, [Kind::Jdk, Kind::Gradle, Kind::Platform, Kind::BuildTools, Kind::PlatformTools, Kind::Emulator, Kind::KotlinLs]);
+    }
+
+    #[test]
+    fn choices_survive_a_save_and_old_installs_are_recognized() {
+        let root = std::env::temp_dir().join(format!("emptyide-setup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let installed: BTreeMap<String, String> =
+            [("emulator", "1.0.0"), ("ndk;28.0.1", "28.0.1")].into_iter().map(|(a, b)| (a.to_owned(), b.to_owned())).collect();
+        let inferred = Setup::load(&root, &installed);
+        assert!(inferred.emulator && inferred.native && !inferred.sources);
+        let mine = Setup { language: Language::Java, emulator: false, ..Setup::default() };
+        mine.save(&root).unwrap();
+        assert_eq!(Setup::load(&root, &installed), mine);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn says_which_installed_packages_are_not_needed() {
+        let s = Setup { emulator: false, ..Setup::default() };
+        let none = Catalog::default();
+        assert_eq!(s.removable_reason("emulator", &none), Some("não usado nas suas escolhas"));
+        assert_eq!(s.removable_reason("system-images;android-24;default;x86", &none), Some("não usado nas suas escolhas"));
+        assert_eq!(s.removable_reason("jdk;21", &none), None);
+        assert_eq!(label("system-images;android-24;default;x86"), "Imagem android-24 · default · x86");
+    }
+}

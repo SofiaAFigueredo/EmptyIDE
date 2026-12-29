@@ -61,7 +61,7 @@ impl Harness {
 /// Abre `file` (com `code`) num projeto temporário e espera o servidor da linguagem ficar pronto.
 fn open(name: &str, file: &str, code: &str, lang: highlight::Lang) -> Harness {
     let root = sdk::default_root();
-    assert!(servers::installed(&root, lang), "instale o servidor de {lang:?} pelo app (perfil Completa)");
+    assert!(servers::installed(&root, lang), "instale o servidor de {lang:?} pelo app, em Componentes");
     let project = std::env::temp_dir().join(format!("emptyide-ui-{name}-{}", std::process::id()));
     let path = project.join(file);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -113,7 +113,7 @@ fn drive(h: &mut Harness, after: &str, typed: &str, pick: &str) -> String {
 
 /// `cargo test editor_autocomplete_java -- --ignored --nocapture`
 #[test]
-#[ignore = "inicia o jdtls (perfil Completa instalado)"]
+#[ignore = "inicia o jdtls (autocomplete instalado)"]
 fn editor_autocomplete_java() {
     let code = "public class Main {\n    public static void main(String[] args) {\n        System.\n    }\n}\n";
     let mut h = open("java", "src/Main.java", code, highlight::Lang::Java);
@@ -128,7 +128,7 @@ fn editor_autocomplete_java() {
 
 /// `cargo test editor_autocomplete_kotlin -- --ignored --nocapture`
 #[test]
-#[ignore = "inicia o kotlin-language-server (perfil Completa instalado)"]
+#[ignore = "inicia o kotlin-language-server (autocomplete instalado)"]
 fn editor_autocomplete_kotlin() {
     let code = "fun main() {\n    val lista = listOf(1, 2, 3)\n    lista.\n}\n";
     let mut h = open("kotlin", "Main.kt", code, highlight::Lang::Kotlin);
@@ -147,7 +147,7 @@ fn editor_autocomplete_kotlin() {
 /// Digitar um erro no editor faz o servidor de linguagem publicar o problema, e o editor o sublinha.
 /// `cargo test editor_underlines_errors_from_the_language_server -- --ignored --nocapture`
 #[test]
-#[ignore = "inicia o jdtls (perfil Completa instalado)"]
+#[ignore = "inicia o jdtls (autocomplete instalado)"]
 fn editor_underlines_errors_from_the_language_server() {
     let code = "public class Main {\n    public static void main(String[] args) {\n        int x = 1;\n    }\n}\n";
     let mut h = open("diag-java", "src/Main.java", code, highlight::Lang::Java);

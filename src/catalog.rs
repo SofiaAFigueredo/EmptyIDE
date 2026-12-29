@@ -39,35 +39,25 @@ pub enum Kind {
     KotlinLs,
 }
 
-/// Perfil de instalação: o que baixar de uma vez, sempre na versão mais recente.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Profile {
-    /// Só o necessário para rodar um app: emulador, adb e a imagem escolhida.
-    Compact,
-    /// Rodar e compilar: a Compacta mais plataforma, build-tools, cmdline-tools,
-    /// código-fonte do Android, NDK, CMake, JDK, Gradle e os servidores de autocomplete.
-    Complete,
-}
-
-impl Profile {
-    pub fn kinds(self) -> &'static [Kind] {
-        match self {
-            Profile::Compact => &[Kind::Emulator, Kind::PlatformTools],
-            Profile::Complete => &[
-                Kind::Emulator,
-                Kind::PlatformTools,
-                Kind::Platform,
-                Kind::BuildTools,
-                Kind::CmdlineTools,
-                Kind::Sources,
-                Kind::Ndk,
-                Kind::Cmake,
-                Kind::Jdk,
-                Kind::Gradle,
-                Kind::JavaLs,
-                Kind::KotlinLs,
-            ],
-        }
+impl Kind {
+    /// O tipo de um pacote pelo caminho (`ndk;28.0.1`); `None` para o que o app não usa.
+    pub fn of_path(path: &str) -> Option<Kind> {
+        Some(match path {
+            "emulator" => Kind::Emulator,
+            "platform-tools" => Kind::PlatformTools,
+            "lsp;jdtls" => Kind::JavaLs,
+            "lsp;kotlin" => Kind::KotlinLs,
+            p if p.starts_with("system-images;") => Kind::SystemImage,
+            p if p.starts_with("platforms;android-") => Kind::Platform,
+            p if p.starts_with("build-tools;") => Kind::BuildTools,
+            p if p.starts_with("cmdline-tools;") => Kind::CmdlineTools,
+            p if p.starts_with("sources;android-") => Kind::Sources,
+            p if p.starts_with("ndk;") => Kind::Ndk,
+            p if p.starts_with("cmake;") => Kind::Cmake,
+            p if p.starts_with("jdk;") => Kind::Jdk,
+            p if p.starts_with("gradle;") => Kind::Gradle,
+            _ => return None,
+        })
     }
 }
 
@@ -154,10 +144,9 @@ impl Catalog {
         }
     }
 
-    /// O que baixar para o perfil e a imagem escolhida, sem repetir o que já está instalado.
-    pub fn plan(&self, profile: Profile, image: Option<&str>, installed: &dyn Fn(&Package) -> bool) -> Vec<Package> {
-        let mut v: Vec<Package> = profile
-            .kinds()
+    /// O que baixar: os tipos pedidos mais a imagem escolhida, sem repetir o que já está instalado.
+    pub fn plan(&self, kinds: &[Kind], image: Option<&str>, installed: &dyn Fn(&Package) -> bool) -> Vec<Package> {
+        let mut v: Vec<Package> = kinds
             .iter()
             .filter_map(|k| self.latest(*k))
             .chain(image.and_then(|path| self.packages.iter().find(|p| p.path == path)))
@@ -283,18 +272,7 @@ pub fn parse(xml: &str, base_dir: &str) -> Result<Catalog, String> {
         {
             continue;
         }
-        let kind = match path {
-            "emulator" => Kind::Emulator,
-            "platform-tools" => Kind::PlatformTools,
-            p if p.starts_with("system-images;") => Kind::SystemImage,
-            p if p.starts_with("platforms;android-") => Kind::Platform,
-            p if p.starts_with("build-tools;") => Kind::BuildTools,
-            p if p.starts_with("cmdline-tools;") => Kind::CmdlineTools,
-            p if p.starts_with("sources;android-") => Kind::Sources,
-            p if p.starts_with("ndk;") => Kind::Ndk,
-            p if p.starts_with("cmake;") => Kind::Cmake,
-            _ => continue,
-        };
+        let Some(kind) = Kind::of_path(path) else { continue };
         let Some(archives) = child(n, "archives") else { continue };
         let Some(complete) = archives
             .children()
@@ -509,46 +487,42 @@ mod tests {
     }
 
     #[test]
-    fn compact_is_a_subset_of_complete_and_skips_installed() {
+    fn plan_has_only_what_was_asked_and_skips_installed() {
         let c = sample();
         let none = |_: &Package| false;
-        let compact: Vec<String> = c.plan(Profile::Compact, None, &none).into_iter().map(|p| p.path).collect();
-        let complete: Vec<String> = c.plan(Profile::Complete, None, &none).into_iter().map(|p| p.path).collect();
-        assert_eq!(compact, ["emulator", "platform-tools"]);
-        assert!(complete.contains(&"platforms;android-36".to_string()));
-        assert!(complete.contains(&"build-tools;36.0.0".to_string()));
-        let with_image = c.plan(Profile::Compact, Some("platforms;android-34"), &none);
-        assert_eq!(with_image.last().unwrap().path, "platforms;android-34");
-        assert!(compact.iter().all(|p| complete.contains(p)));
-        assert!(complete.contains(&"ndk;28.0.1".to_string()) && !compact.contains(&"ndk;28.0.1".to_string()));
+        let paths = |v: Vec<Package>| v.into_iter().map(|p| p.path).collect::<Vec<_>>();
+        assert!(c.plan(&[], None, &none).is_empty());
+        assert_eq!(paths(c.plan(&[Kind::PlatformTools], None, &none)), ["platform-tools"]);
+        assert_eq!(paths(c.plan(&[Kind::Ndk], Some("platforms;android-34"), &none)), ["ndk;28.0.1", "platforms;android-34"]);
         let have = |p: &Package| p.path == "emulator";
-        assert!(!c.plan(Profile::Compact, None, &have).iter().any(|p| p.path == "emulator"));
+        assert!(c.plan(&[Kind::Emulator], None, &have).is_empty());
     }
 }
 
 #[cfg(test)]
 mod network_tests {
     use super::*;
+    use crate::components::Setup;
 
-    /// Confere os perfis contra o catálogo real. Rode com `cargo test -- --ignored --nocapture`.
+    /// Confere as escolhas contra o catálogo real. Rode com `cargo test -- --ignored --nocapture`.
     #[test]
     #[ignore = "usa a rede"]
-    fn profiles_on_the_real_catalog() {
+    fn choices_on_the_real_catalog() {
         let (cat, warnings) = fetch_all();
         assert!(warnings.is_empty(), "{warnings:?}");
         let image = cat.images().first().map(|p| p.path.clone());
-        for profile in [Profile::Compact, Profile::Complete] {
-            let plan = cat.plan(profile, image.as_deref(), &|_: &Package| false);
+        let light = Setup::default();
+        let everything = Setup { emulator: true, native: true, sources: true, cmdline: true, ..Setup::default() };
+        for setup in [light, everything] {
+            let image = setup.emulator.then_some(image.as_deref()).flatten();
+            let plan = cat.plan(&setup.kinds(), image, &|_: &Package| false);
             let total: u64 = plan.iter().map(|p| p.size).sum();
-            println!("{profile:?}: {} pacotes, {}", plan.len(), human_size(total));
+            println!("{setup:?}: {} pacotes, {}", plan.len(), human_size(total));
             for p in &plan {
                 println!("  {:<42} {}", p.path, human_size(p.size));
             }
-            assert!(plan.iter().any(|p| p.kind == Kind::Emulator));
+            assert_eq!(plan.len(), setup.kinds().len() + usize::from(image.is_some()), "falta algum tipo no catálogo");
         }
-        let complete = cat.plan(Profile::Complete, None, &|_: &Package| false);
-        assert!(complete.iter().any(|p| p.kind == Kind::Ndk && !p.path.contains("rc")));
-        assert!(complete.iter().any(|p| p.kind == Kind::Sources));
     }
 }
 

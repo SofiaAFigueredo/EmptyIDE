@@ -78,3 +78,19 @@ pub fn primary(text: impl Into<String>) -> egui::Button<'static> {
 pub fn section(ui: &mut egui::Ui, title: &str) {
     ui.label(RichText::new(title).small().strong().color(MUTED));
 }
+
+/// Cartão com borda, usando toda a largura disponível.
+pub fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(8.0)
+        .inner_margin(14.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(15.0).strong().color(STRONG));
+            ui.add_space(4.0);
+            body(ui);
+        });
+    ui.add_space(10.0);
+}

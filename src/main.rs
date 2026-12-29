@@ -4,6 +4,7 @@ mod app;
 mod autocomplete;
 mod avd;
 mod catalog;
+mod components;
 mod device;
 mod diagnostics;
 mod files;

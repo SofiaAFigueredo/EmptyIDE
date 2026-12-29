@@ -8,22 +8,29 @@ O binário de release tem cerca de 6 MB.
 O app não traz o emulador dentro dele nem usa um SDK já instalado. Ele lê o catálogo oficial
 do Google (`dl.google.com/android/repository`), mostra as imagens de sistema com versão da API,
 tipo, ABI e tamanho, e baixa só o que o usuário escolher para uma pasta própria
-(`%LOCALAPPDATA%\EmptyIDE\sdk` no Windows).
+(`%LOCALAPPDATA%\EmptyIDE\sdk` no Windows, `~/.local/share/EmptyIDE/sdk` no Linux).
 
 - Os termos de licença do Android SDK são mostrados e precisam ser aceitos antes do primeiro download.
 - Cada arquivo baixado é conferido pelo SHA-1 do catálogo antes de ser extraído.
 - O emulador oficial (~435 MB) e o `platform-tools` (~8 MB) são baixados uma vez; a imagem é a que o usuário escolhe.
 - O emulador precisa de aceleração por hardware (WHPX/Hyper-V no Windows), que é do sistema.
 
-## Perfis de instalação
+## Instale só o que vai usar
 
-| Perfil | O que baixa | Tamanho (catálogo de out/2026) |
-|---|---|---|
-| Compacta | emulador, adb e a imagem escolhida: o necessário para **rodar** apps | 514 MB com a imagem de 72 MB |
-| Completa | a Compacta mais plataforma, build-tools, cmdline-tools, fontes do Android, NDK, CMake, JDK, Gradle e os servidores de autocomplete | cerca de 2,0 GB |
+A tela **Componentes** (ícone dos blocos na barra da esquerda; abre sozinha na primeira vez) faz poucas
+perguntas e baixa apenas o que as respostas pedem. Dá para mudar quando quiser.
 
-Sempre a versão estável mais recente de cada ferramenta. A Completa também baixa o JDK (Eclipse
-Temurin 21, da Adoptium) e o Gradle 9.8.2, com o SHA-256 conferido, para compilar apps.
+| Você marca | O que baixa |
+|---|---|
+| Compilar neste computador | JDK (Eclipse Temurin 21), Gradle 9.8.2, plataforma e build-tools |
+| Autocomplete (Kotlin ou Java) | só o servidor da linguagem escolhida (e o JDK) |
+| Testar no emulador | emulador (~435 MB), adb e a imagem que você escolher |
+| Código C/C++ | NDK e CMake |
+| Código-fonte do Android / linha de comando | os respectivos pacotes |
+
+A mesma tela mostra quanto cada item ocupa em disco, marca o que não é usado pelas suas escolhas ou é
+versão antiga, e deixa **remover** (inclusive o cache do Gradle). O padrão cria, compila e roda no
+emulador, sem NDK, código-fonte nem ferramentas de linha de comando.
 
 ## Criar e compilar um projeto
 
@@ -60,6 +67,7 @@ botão **Compactar imagens** faz o mesmo nas já instaladas. Medido nas três im
 
 - [x] Casca estilo VS Code: barra de atividades, barra lateral, abas, painel de saída, barra de status
 - [x] Explorador de arquivos e editor de texto com abas (Ctrl+S salva)
+- [x] Componentes: instalar só o que vai usar, ver o espaço em disco e remover
 - [x] Gerenciador de download do emulador com escolha da imagem
 - [x] Syntax highlight (Kotlin, Java, XML) e números de linha
 - [x] Criar, iniciar, parar e excluir AVDs
@@ -151,8 +159,8 @@ Gradle está desligado no jdtls) podem não aparecer até compilar.
 
 ## Autocomplete (LSP)
 
-O editor sugere código em Java e Kotlin falando LSP com servidores que o app baixa na Completa
-(só quando há um arquivo da linguagem aberto): **Ctrl+Espaço** ou digitar `.` abre a lista; ↑/↓ escolhem,
+O editor sugere código em Java e Kotlin falando LSP com servidores que o app baixa quando marcado em Componentes
+(e inicia só quando há um arquivo da linguagem aberto): **Ctrl+Espaço** ou digitar `.` abre a lista; ↑/↓ escolhem,
 **Enter/Tab** aceitam e **Esc** fecha. Se a sugestão for um snippet (`map { transform }`), o espaço
 reservado fica selecionado para a próxima digitação substituí-lo.
 

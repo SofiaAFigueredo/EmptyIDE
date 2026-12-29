@@ -63,14 +63,23 @@ pub fn accept_license(root: &Path, id: &str) -> std::io::Result<()> {
     fs::write(file, set.into_iter().map(|l| l + "\n").collect::<String>())
 }
 
-pub fn uninstall(root: &Path, pkg: &Package) -> Result<(), String> {
-    let target = root.join(pkg.install_dir());
+/// Remove o pacote de caminho `path` (`build-tools;37.0.0`), mesmo que já tenha saído do catálogo.
+pub fn uninstall(root: &Path, path: &str) -> Result<(), String> {
+    if path.split([';', '/', '\\']).any(|s| s.is_empty() || s == "." || s == "..") {
+        return Err(format!("caminho de pacote inválido: {path}"));
+    }
+    let target = root.join(package_dir(path));
     if target != root && target.exists() {
         fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
     }
     let mut map = installed(root);
-    map.remove(&pkg.path);
+    map.remove(path);
     write_installed(root, &map).map_err(|e| e.to_string())
+}
+
+/// Pasta, relativa ao SDK, do pacote de caminho `path`.
+pub fn package_dir(path: &str) -> PathBuf {
+    path.split(';').collect()
 }
 
 /// Baixa, confere o SHA-1, extrai e registra. Bloqueante: rode em outra thread.
@@ -218,6 +227,22 @@ fn create_links(dest: &Path, links: &[(PathBuf, PathBuf)]) -> std::io::Result<()
         }
     }
     Ok(())
+}
+
+/// Espaço que uma pasta ocupa em disco, sem seguir links simbólicos.
+pub fn dir_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(e.path()),
+                Ok(t) if t.is_file() => total += allocated_size(&e.path()).unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    total
 }
 
 /// Grava o `package.xml` que o sdkmanager grava; sem ele o AGP não reconhece o pacote instalado.
@@ -516,6 +541,14 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_refuses_paths_that_leave_the_sdk() {
+        let root = std::env::temp_dir().join(format!("emptyide-un-{}", std::process::id()));
+        assert!(uninstall(&root, "..;fora").is_err());
+        assert!(uninstall(&root, "").is_err());
+        assert!(uninstall(&root, "ndk;../..").is_err());
+    }
+
+    #[test]
     fn sparse_copy_keeps_the_bytes_and_frees_the_zero_blocks() {
         let mut data = vec![7u8; 1 << 20];
         data.extend(vec![0u8; 6 << 20]);
@@ -557,7 +590,7 @@ mod tests {
         install(&root, pkg, &mut |_| {}).expect("install");
         assert!(root.join("platform-tools").join(if cfg!(windows) { "adb.exe" } else { "adb" }).exists());
         assert_eq!(installed(&root).get("platform-tools").map(String::as_str), Some(pkg.revision_text().as_str()));
-        uninstall(&root, pkg).expect("uninstall");
+        uninstall(&root, &pkg.path).expect("uninstall");
         assert!(!root.join("platform-tools").exists());
         assert!(installed(&root).is_empty());
         let _ = fs::remove_dir_all(&root);

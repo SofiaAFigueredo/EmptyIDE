@@ -4,7 +4,8 @@
 use crate::autocomplete::{self, Manager as AutoComplete, Popup};
 use crate::avd;
 use crate::diagnostics;
-use crate::catalog::{self, Catalog, Package, Profile};
+use crate::catalog::{self, Catalog, Kind, Package};
+use crate::components::Setup;
 use crate::highlight;
 use crate::logcat::LogcatView;
 use crate::terminal::Terminal;
@@ -24,6 +25,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+
+#[path = "setup_view.rs"]
+mod setup_view;
 
 const MAX_OPEN_BYTES: u64 = 2 * 1024 * 1024;
 /// Acima disso o realce é desligado, porque o texto é re-analisado a cada quadro.
@@ -130,8 +134,14 @@ pub struct App {
     installed: BTreeMap<String, String>,
     accepted: BTreeSet<String>,
     selected_image: Option<String>,
-    filter: String,
-    profile: Profile,
+    /// O que a pessoa disse que vai usar; decide o que é baixado.
+    setup: Setup,
+    /// A tela Componentes está no lugar do editor.
+    show_setup: bool,
+    disk: setup_view::DiskUsage,
+    /// Item instalado cujo botão Remover espera a confirmação.
+    confirm_remove: Option<String>,
+    focus_folder: bool,
     queue: VecDeque<Package>,
     job: Option<Job>,
     pending_license: Option<Vec<Package>>,
@@ -192,20 +202,22 @@ impl App {
         let sdk_root = sdk::default_root();
         let folder = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let avds = avd::list(&sdk_root);
-        let (folder, view) = match args.first().map(PathBuf::from).filter(|p| p.is_dir()) {
-            Some(dir) => (dir, View::Explorer),
-            None => (folder, View::Devices),
-        };
+        let folder = args.first().map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or(folder);
+        let installed = sdk::installed(&sdk_root);
         let mut app = Self {
-            view,
-            installed: sdk::installed(&sdk_root),
+            view: View::Explorer,
+            setup: Setup::load(&sdk_root, &installed),
+            // Na primeira vez, a primeira pergunta é o que instalar.
+            show_setup: args.is_empty() && installed.is_empty(),
+            disk: setup_view::DiskUsage::new(),
+            confirm_remove: None,
+            focus_folder: false,
+            installed,
             accepted: sdk::accepted_licenses(&sdk_root),
             sdk_root,
             catalog: Catalog::default(),
             catalog_rx: Some(rx),
             selected_image: None,
-            filter: String::new(),
-            profile: Profile::Compact,
             queue: VecDeque::new(),
             job: None,
             pending_license: None,
@@ -255,7 +267,14 @@ impl App {
             ));
             self.log.extend(warnings.into_iter().map(|w| format!("Aviso: {w}")));
             sdk::ensure_metadata(&self.sdk_root, &cat);
-            self.selected_image = cat.recommended_image().or(cat.images().first().copied()).map(|p| p.path.clone());
+            let images = cat.images();
+            self.selected_image = images
+                .iter()
+                .find(|p| self.installed.contains_key(&p.path))
+                .copied()
+                .or_else(|| cat.recommended_image())
+                .or_else(|| images.first().copied())
+                .map(|p| p.path.clone());
             self.catalog = cat;
             self.catalog_rx = None;
         }
@@ -277,6 +296,7 @@ impl App {
         }
         if let Some(r) = build_done {
             self.build_rx = None;
+            self.disk.invalidate();
             match r {
                 Ok(Some(apk)) => {
                     self.log.push(format!("APK pronto: {}", apk.display()));
@@ -328,6 +348,7 @@ impl App {
                 }
             }
             self.installed = sdk::installed(&self.sdk_root);
+            self.disk.invalidate();
         }
         if self.job.is_none()
             && let Some(pkg) = self.queue.pop_front()
@@ -357,11 +378,10 @@ impl App {
         });
     }
 
-    /// Pacotes que faltam para o perfil escolhido, mais a imagem selecionada.
+    /// Pacotes que as escolhas pedem e ainda faltam (ou estão desatualizados).
     fn plan(&self) -> Vec<Package> {
-        self.catalog.plan(self.profile, self.selected_image.as_deref(), &|p| {
-            self.installed.get(&p.path).is_some_and(|rev| *rev == p.revision_text())
-        })
+        let image = self.selected_image.as_deref().filter(|_| self.setup.emulator);
+        self.catalog.plan(&self.setup.kinds(), image, &|p| self.installed.get(&p.path).is_some_and(|rev| *rev == p.revision_text()))
     }
 
     fn request_install(&mut self, pkgs: Vec<Package>) {
@@ -380,6 +400,7 @@ impl App {
     }
 
     fn open_file(&mut self, path: &Path) {
+        self.show_setup = false;
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.active = i;
             return;
@@ -421,8 +442,11 @@ impl App {
                         self.view = view;
                     }
                 }
-                // O simulador não troca a barra lateral: abre e fecha o painel da direita.
-                if activity_button(ui, self.show_sim, "Simulador (tela do dispositivo)", draw_simulator_icon) {
+                // Os dois de baixo não trocam a barra lateral: um ocupa o editor, o outro abre o painel da direita.
+                if activity_button(ui, self.show_setup, "Componentes (o que instalar)", draw_components_icon) {
+                    self.show_setup = !self.show_setup;
+                }
+                if activity_button(ui, self.show_sim, "Simulador (tela do emulador)", draw_simulator_icon) {
                     self.show_sim = !self.show_sim;
                 }
             });
@@ -443,7 +467,11 @@ impl App {
     fn explorer(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "EXPLORADOR");
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.folder_input).desired_width(ui.available_width() - 40.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.folder_input).desired_width(ui.available_width() - 44.0));
+            if self.focus_folder {
+                r.request_focus();
+                self.focus_folder = false;
+            }
             if (ui.button("Ir").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
                 && Path::new(&self.folder_input).is_dir()
             {
@@ -463,7 +491,7 @@ impl App {
         }
         let versions = self.build_versions();
         let is_project = self.folder.join("settings.gradle.kts").exists();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Novo projeto").clicked() {
                 self.new_project = Some(("Meu App".into(), "com.exemplo.meuapp".into()));
             }
@@ -471,7 +499,7 @@ impl App {
             let hint = if !is_project {
                 "Abra uma pasta com um projeto Android"
             } else if versions.is_none() {
-                "Baixe o perfil Completa (JDK, Gradle, plataforma e build-tools)"
+                "Marque \"Compilar\" em Componentes e instale"
             } else {
                 "Compilando…"
             };
@@ -527,118 +555,34 @@ impl App {
 
     fn devices(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "DISPOSITIVOS");
-        ui.label("Escolha a imagem do Android a baixar. O app usa o próprio SDK, em uma pasta separada.");
-        ui.label(RichText::new(self.sdk_root.display().to_string()).small().color(MUTED));
-        ui.separator();
-
-        if self.catalog_rx.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Carregando o catálogo do Google…");
-            });
-            return;
-        }
-        if self.catalog.packages.is_empty() {
-            ui.colored_label(ERROR, "Sem catálogo. Verifique a conexão e reabra o app.");
-            return;
-        }
-
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.profile, Profile::Compact, "Compacta");
-            ui.selectable_value(&mut self.profile, Profile::Complete, "Completa");
-        });
-        ui.label(
-            RichText::new(match self.profile {
-                Profile::Compact => "Só o necessário para rodar apps: emulador, adb e a imagem escolhida.",
-                Profile::Complete => {
-                    "Rodar e compilar: soma plataforma, build-tools, cmdline-tools, código-fonte do Android, NDK e CMake (versões mais recentes)."
-                }
-            })
-            .small()
-            .color(MUTED),
-        );
-        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filtrar imagens (API, tipo, ABI)"));
-        let filter = self.filter.to_lowercase();
-        let recommended = self.catalog.recommended_image().map(|p| p.path.clone());
-        let mut clicked = None;
-        let mut remove = None;
-        let list_height = (ui.available_height() - 340.0).max(120.0);
-        egui::ScrollArea::vertical().max_height(list_height).auto_shrink(false).show(ui, |ui| {
-            for p in self.catalog.images() {
-                let label = format!(
-                    "API {} · {} · {} · {}",
-                    p.api.as_deref().unwrap_or("?"),
-                    flavor(p),
-                    p.abi.as_deref().unwrap_or("?"),
-                    catalog::human_size(p.size)
-                );
-                if !filter.is_empty() && !label.to_lowercase().contains(&filter) {
-                    continue;
-                }
-                ui.horizontal(|ui| {
-                    let on = self.selected_image.as_deref() == Some(p.path.as_str());
-                    if ui.selectable_label(on, &label).clicked() {
-                        clicked = Some(p.path.clone());
-                    }
-                    if recommended.as_deref() == Some(p.path.as_str()) {
-                        ui.label(RichText::new("recomendada").small().color(ACCENT)).on_hover_text(
-                            "A menor imagem em que o app do modelo roda e aparece na tela",
-                        );
-                    }
-                    if self.installed.contains_key(&p.path) {
-                        ui.label(RichText::new("instalado").small().color(SUCCESS));
-                        if ui.small_button("remover").clicked() {
-                            remove = Some(p.clone());
-                        }
-                    }
-                });
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if self.setup.emulator {
+                self.avd_section(ui);
+                ui.add_space(8.0);
+            }
+            if !self.setup.emulator {
+                ui.label("Você não marcou o emulador.");
+            }
+            if ui.button("Escolher componentes…").clicked() {
+                self.show_setup = true;
             }
         });
-        if let Some(c) = clicked {
-            self.selected_image = Some(c);
-        }
-        if let Some(p) = remove {
-            match sdk::uninstall(&self.sdk_root, &p) {
-                Ok(()) => self.log.push(format!("{} removido.", p.name)),
-                Err(e) => self.log.push(format!("Não removi {}: {e}", p.name)),
-            }
-            self.installed = sdk::installed(&self.sdk_root);
-        }
-
-        ui.separator();
-        self.avd_section(ui);
-        ui.separator();
-        if let Some(job) = &self.job {
-            ui.label(format!("{}: {}", job.name, job.phase));
-            let frac = if job.total > 0 { job.done as f32 / job.total as f32 } else { 0.0 };
-            ui.add(egui::ProgressBar::new(frac.min(1.0)).show_percentage());
-            return;
-        }
-        let plan = self.plan();
-        let total: u64 = plan.iter().map(|p| p.size).sum();
-        if plan.is_empty() {
-            ui.label("Nada a baixar para a imagem escolhida.");
-        } else {
-            let names: Vec<&str> = plan.iter().map(|p| p.name.as_str()).collect();
-            ui.label(RichText::new(names.join(" + ")).small().color(MUTED));
-            if ui.button(format!("Baixar ({})", catalog::human_size(total))).clicked() {
-                self.request_install(plan);
-            }
-        }
     }
 
     fn avd_section(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("DISPOSITIVOS VIRTUAIS").small().color(MUTED));
+        ui.label(RichText::new("Emulador").strong().color(STRONG));
         let ready = self.installed.contains_key("emulator") && self.installed.contains_key("platform-tools");
-        let image = self
-            .selected_image
-            .as_ref()
-            .filter(|p| self.installed.contains_key(*p))
-            .and_then(|path| self.catalog.packages.iter().find(|p| &p.path == path))
-            .cloned();
-        if let Some(img) = &image {
+        // Um botão "Criar" para cada imagem instalada que ainda não tem dispositivo virtual.
+        let missing: Vec<Package> = self
+            .catalog
+            .packages
+            .iter()
+            .filter(|p| p.kind == Kind::SystemImage && self.installed.contains_key(&p.path) && !self.avds.contains(&avd::default_name(p)))
+            .cloned()
+            .collect();
+        for img in &missing {
             let name = avd::default_name(img);
-            if !self.avds.contains(&name) && ui.button(format!("Criar {name}")).clicked() {
+            if ui.button(format!("Criar {name}")).clicked() {
                 match avd::create(&self.sdk_root, &name, img) {
                     Ok(()) => self.log.push(format!("AVD {name} criado.")),
                     Err(e) => self.log.push(format!("Não criei {name}: {e}")),
@@ -670,7 +614,7 @@ impl App {
             });
         }
         if self.avds.is_empty() {
-            ui.label(RichText::new("Nenhum AVD. Instale uma imagem e crie um.").small().color(MUTED));
+            ui.label(RichText::new("Nenhum dispositivo virtual. Instale uma imagem em Componentes e crie um.").small().color(MUTED));
         }
         if let Some(name) = start {
             let port = 5554 + 2 * self.running.len() as u16;
@@ -1272,7 +1216,7 @@ impl App {
                 ui.text_edit_singleline(package);
                 ui.label(RichText::new(format!("Será criado em {}", target.display())).small().color(MUTED));
                 if versions.is_none() {
-                    ui.colored_label(WARNING, "Para compilar, baixe antes o perfil Completa.");
+                    ui.colored_label(WARNING, "Para compilar, instale antes os componentes.");
                 }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!slug.is_empty(), theme::primary("Criar")).clicked() {
@@ -1357,9 +1301,7 @@ impl App {
 
     fn editor(&mut self, ui: &mut egui::Ui) {
         if self.tabs.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Abra um arquivo no Explorador").color(MUTED));
-            });
+            self.welcome(ui);
             return;
         }
         let mut close = None;
@@ -1623,6 +1565,31 @@ impl App {
         }
     }
 
+    /// O que aparece sem nenhum arquivo aberto.
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        let summary = self.setup_summary();
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 2.0 - 130.0).max(16.0));
+            ui.label(RichText::new("EmptyIDE").size(30.0).color(STRONG));
+            ui.label(RichText::new("Crie, compile e teste apps Android gastando pouco do seu computador.").color(MUTED));
+            ui.add_space(18.0);
+            let wide = egui::vec2(220.0, 30.0);
+            if ui.add(theme::primary("Novo projeto").min_size(wide)).clicked() {
+                self.new_project = Some(("Meu App".into(), "com.exemplo.meuapp".into()));
+            }
+            if ui.add(egui::Button::new("Abrir pasta").min_size(wide)).clicked() {
+                self.view = View::Explorer;
+                self.focus_folder = true;
+            }
+            if ui.add(egui::Button::new("Escolher componentes").min_size(wide)).clicked() {
+                self.show_setup = true;
+            }
+            ui.add_space(14.0);
+            ui.label(RichText::new(summary).small().color(MUTED));
+            ui.label(RichText::new("Ctrl+S salva · Ctrl+F busca no arquivo · Ctrl+Shift+F busca no projeto").small().color(MUTED));
+        });
+    }
+
     /// Mantém os servidores de linguagem em dia com os documentos abertos: inicia o da linguagem do
     /// arquivo ativo e abre nele os documentos que ainda não foram.
     fn sync_language_servers(&mut self, ctx: &egui::Context) {
@@ -1633,7 +1600,9 @@ impl App {
             self.popup = None;
             self.pending = None;
         }
-        if let Some(t) = self.tabs.get(self.active) {
+        if let Some(t) = self.tabs.get(self.active)
+            && self.setup.autocomplete
+        {
             let (root, ctx) = (self.sdk_root.clone(), ctx.clone());
             self.ac.ensure(&root, highlight::lang_for(&t.path), move || ctx.request_repaint());
         }
@@ -1706,6 +1675,14 @@ fn activity_button(ui: &mut egui::Ui, on: bool, tip: &str, icon: impl FnOnce(&eg
     }
     icon(ui.painter(), rect.center(), color);
     resp.on_hover_text(tip).clicked()
+}
+
+/// Três blocos encaixados e um solto, como o ícone de extensões.
+fn draw_components_icon(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let stroke = egui::Stroke::new(1.6, color);
+    for offset in [egui::vec2(-6.0, -4.0), egui::vec2(-6.0, 6.0), egui::vec2(4.0, 6.0), egui::vec2(6.0, -6.0)] {
+        p.rect_stroke(egui::Rect::from_center_size(c + offset, egui::vec2(9.0, 9.0)), 1.0, stroke, egui::StrokeKind::Middle);
+    }
 }
 
 /// Um celular com o triângulo de "executar" dentro.
@@ -1796,6 +1773,7 @@ impl eframe::App for App {
             self.save_active();
         }
 
+        let summary = self.setup_summary();
         egui::Panel::bottom("status")
             .exact_size(24.0)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(egui::Margin::symmetric(8, 2)))
@@ -1803,15 +1781,18 @@ impl eframe::App for App {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     let small = |text: String| RichText::new(text).small().color(MUTED);
-                    ui.label(small(format!("SDK: {} pacote(s) instalado(s)", self.installed.len())));
+                    if ui.add(egui::Button::new(small(summary)).frame(false)).on_hover_text("Abrir Componentes").clicked() {
+                        self.show_setup = true;
+                    }
                     if let Some(job) = &self.job {
-                        ui.label(small(job.phase.clone()));
+                        ui.label(small(format!("{}: {}", job.name, job.phase)));
                     }
                     let (errors, warnings) = problems::counts(problems.iter().map(|(_, p)| p));
                     if errors + warnings > 0 {
                         ui.label(small(format!("{errors} erro(s), {warnings} aviso(s)")));
                     }
-                    if let Some(t) = self.tabs.get(self.active)
+                    if self.setup.autocomplete
+                        && let Some(t) = self.tabs.get(self.active)
                         && let Some(status) = self.ac.status(&self.sdk_root, highlight::lang_for(&t.path))
                     {
                         ui.label(small(status));
@@ -1874,7 +1855,7 @@ impl eframe::App for App {
             self.sim.stop();
         }
         let central = egui::Frame::new().fill(BG).inner_margin(8.0).stroke(egui::Stroke::new(1.0, BORDER));
-        egui::CentralPanel::default().frame(central).show(ui, |ui| self.editor(ui));
+        egui::CentralPanel::default().frame(central).show(ui, |ui| if self.show_setup { self.setup_page(ui) } else { self.editor(ui) });
         self.license_window(ctx);
         self.new_project_window(ctx);
 
