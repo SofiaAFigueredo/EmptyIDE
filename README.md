@@ -46,6 +46,19 @@ O **modo econômico** (ligado por padrão) compila com 2 trabalhadores em priori
 do Gradle depois de 2 minutos parado e ao fechar o app, e limita o emulador a 2 núcleos. Compilar fica
 mais lento. Ele reduz o uso, mas não garante um limite de temperatura.
 
+## Limite de temperatura (Linux)
+
+Em Componentes, **Temperatura máxima**, cada pessoa escolhe até quantos °C aceita que o computador esquente
+(65 a 95; o padrão é 75). O app lê o maior sensor de CPU em `/sys/class/hwmon` duas vezes por segundo e,
+5 °C antes do limite, **pausa** o que ele iniciou (compilação, daemons do Gradle, emulador, autocomplete,
+terminal e extração de pacotes); quando esfria, continua de onde parou. A barra de status mostra a
+temperatura e avisa quando está pausado.
+
+Não é uma garantia: outros programas do computador não são controlados, o adb não é pausado, e um pico
+curto ainda pode passar do limite. Com limite baixo num computador quente, a compilação demora muito mais.
+Se o app for morto à força enquanto está pausado, o que rodava de dentro do SDK continua quando ele abrir
+de novo.
+
 ## Criar e compilar um projeto
 
 No Explorador, **Novo projeto** gera um app Kotlin ou Java, conforme a escolha em Componentes (plugin do Android para Gradle 9.4.1, Kotlin embutido,
@@ -81,6 +94,7 @@ botão **Compactar imagens** faz o mesmo nas já instaladas. Medido nas três im
 
 - [x] Casca estilo VS Code: barra de atividades, barra lateral, abas, painel de saída, barra de status
 - [x] Explorador de arquivos e editor de texto com abas (Ctrl+S salva)
+- [x] Limite de temperatura escolhido pela pessoa, pausando o que o app roda (Linux)
 - [x] Componentes: instalar só o que vai usar, ver o espaço em disco e remover
 - [x] Rodar, capturar e ver o Logcat num celular por USB
 - [x] Gerenciador de download do emulador com escolha da imagem

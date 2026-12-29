@@ -226,7 +226,9 @@ impl LogcatView {
         self.entries.clear();
         self.dirty = true;
         if let Some(serial) = serial {
-            let _ = avd::adb(root, &["-s", serial, "logcat", "-c"]);
+            // Fora da thread da janela: o aparelho pode demorar (um emulador pausado para esfriar).
+            let (root, serial) = (root.to_owned(), serial.to_owned());
+            std::thread::spawn(move || avd::adb(&root, &["-s", &serial, "logcat", "-c"]));
         }
     }
 

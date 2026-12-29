@@ -19,6 +19,7 @@ mod simulator;
 mod servers;
 mod terminal;
 mod theme;
+mod thermal;
 mod toolchain;
 
 fn main() -> eframe::Result {

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -294,7 +294,9 @@ pub fn read_message<R: BufRead>(r: &mut R) -> std::io::Result<Option<Value>> {
 type Pending = Mutex<HashMap<i64, Sender<Result<Value, String>>>>;
 
 struct Inner {
-    stdin: Mutex<ChildStdin>,
+    /// Fila para a thread que escreve no servidor: a janela nunca espera por ele (que pode estar pausado
+    /// para o computador esfriar, ou ocupado).
+    stdin: Sender<Vec<u8>>,
     pending: Pending,
     next_id: AtomicI64,
     child: Mutex<Child>,
@@ -306,8 +308,7 @@ struct Inner {
 
 impl Inner {
     fn send(&self, msg: &Value) -> Result<(), String> {
-        let mut w = self.stdin.lock().map_err(|_| "servidor travado")?;
-        w.write_all(&encode(msg)).and_then(|_| w.flush()).map_err(|e| format!("o servidor LSP fechou a conexão: {e}"))
+        self.stdin.send(encode(msg)).map_err(|_| "o servidor LSP fechou a conexão".to_owned())
     }
 }
 
@@ -331,16 +332,35 @@ impl Client {
     pub fn start(cmd: &mut Command, root: &Path, init_options: Value, timeout: Duration) -> Result<Client, String> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("não consegui iniciar o servidor: {e}"))?;
-        let stdin = child.stdin.take().ok_or("sem stdin")?;
+        let mut stdin = child.stdin.take().ok_or("sem stdin")?;
         let stdout = child.stdout.take().ok_or("sem stdout")?;
         let stderr = child.stderr.take().ok_or("sem stderr")?;
+        let (to_server, queue) = mpsc::channel::<Vec<u8>>();
         let inner = Arc::new(Inner {
-            stdin: Mutex::new(stdin),
+            stdin: to_server,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
             child: Mutex::new(child),
             stderr: Mutex::new(VecDeque::new()),
             diags: Mutex::new(HashMap::new()),
+        });
+
+        let weak = Arc::downgrade(&inner);
+        std::thread::spawn(move || {
+            for message in queue {
+                if stdin.write_all(&message).and_then(|_| stdin.flush()).is_ok() {
+                    continue;
+                }
+                // O servidor fechou: quem esperava resposta recebe um erro em vez de ficar pendurado.
+                if let Some(inner) = weak.upgrade()
+                    && let Ok(mut p) = inner.pending.lock()
+                {
+                    for (_, tx) in p.drain() {
+                        let _ = tx.send(Err("o servidor LSP encerrou".into()));
+                    }
+                }
+                break;
+            }
         });
 
         let weak = Arc::downgrade(&inner);
@@ -494,6 +514,13 @@ impl Client {
         let rx = self.request("shutdown", Value::Null);
         let _ = rx.recv_timeout(Duration::from_secs(3));
         let _ = self.notify("exit", Value::Null);
+        // Dá um instante para o `exit` chegar antes de o processo ser morto.
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(1)
+            && self.inner.child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -602,6 +629,26 @@ mod tests {
         let v = json!([{"label": "b", "sortText": "2"}, {"label": "z", "sortText": "1"}, {"label": "a", "sortText": "2"}]);
         let labels: Vec<_> = parse_completion(&v).into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["z", "a", "b"]);
+    }
+
+    /// Um servidor parado (pausado para esfriar) não pode travar quem escreve para ele. O `cat` serve de
+    /// servidor: devolve o `initialize`, o cliente responde ao "pedido" e a resposta volta como resultado.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_paused_server_does_not_block_the_caller() {
+        let mut cmd = Command::new("cat");
+        let client = Client::start(&mut cmd, &std::env::temp_dir(), json!({}), Duration::from_secs(10)).expect("initialize");
+        let pid = client.inner.child.lock().unwrap().id().to_string();
+        let signal = |s: &str| assert!(Command::new("kill").args([s, &pid]).status().unwrap().success());
+        signal("-STOP");
+        let big = "x".repeat(1 << 20);
+        let start = std::time::Instant::now();
+        for version in 0..8 {
+            client.did_change("file:///a.kt", version, &big).unwrap();
+        }
+        let took = start.elapsed();
+        signal("-CONT");
+        assert!(took < Duration::from_secs(5), "escrever travou: {took:?}");
     }
 
     /// Um servidor falso (um script que responde `initialize`) confere o ciclo inteiro do cliente:

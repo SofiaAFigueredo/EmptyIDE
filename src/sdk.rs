@@ -325,6 +325,7 @@ pub fn write_sparse(r: &mut dyn Read, f: &mut File) -> std::io::Result<u64> {
     let mut buf = vec![0u8; BLOCK];
     let mut total = 0u64;
     loop {
+        crate::thermal::wait_while_hot();
         let n = read_full(r, &mut buf)?;
         if n == 0 {
             break;
@@ -433,6 +434,7 @@ fn extract(zip_path: &Path, dest: &Path) -> Result<(), String> {
     #[cfg(unix)]
     let mut links = Vec::new();
     for i in 0..zip.len() {
+        crate::thermal::wait_while_hot();
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         // enclosed_name rejeita caminhos que escapam do destino (zip-slip).
         let Some(rel) = entry.enclosed_name() else { continue };

@@ -18,6 +18,7 @@ use crate::servers;
 use crate::simulator::SimulatorView;
 use crate::toolchain;
 use crate::sdk::{self, Event};
+use crate::thermal;
 use crate::theme::{self, ACCENT, BG, BORDER, ERROR, MUTED, SIDEBAR, STRONG, SUCCESS, WARNING};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -151,6 +152,9 @@ pub struct App {
     /// Este app subiu o servidor adb ou o daemon do Gradle: encerrar ao sair.
     used_adb: bool,
     used_gradle: bool,
+    /// Pausa o que o app roda quando esquenta. `None` nos testes, para não mexer em processos.
+    guard: Option<thermal::Guard>,
+    was_paused: bool,
     focus_folder: bool,
     queue: VecDeque<Package>,
     job: Option<Job>,
@@ -196,7 +200,33 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // `emptyide [pasta] [arquivo]` abre o projeto direto no Explorador.
-        Self::build(&cc.egui_ctx, std::env::args().skip(1).collect())
+        let mut app = Self::build(&cc.egui_ctx, std::env::args().skip(1).collect());
+        app.start_guard(&cc.egui_ctx);
+        app
+    }
+
+    fn start_guard(&mut self, ctx: &egui::Context) {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let (me, sdk, ctx) = (std::process::id(), self.sdk_root.clone(), ctx.clone());
+        self.guard = Some(thermal::Guard::start(
+            PathBuf::from(thermal::HWMON),
+            self.setup.limit(),
+            move || thermal::targets(me, &sdk),
+            move || ctx.request_repaint(),
+        ));
+    }
+
+    /// Continua o que estiver pausado, por alguns segundos, para dar para encerrar sem travar.
+    fn release_guard(&self) {
+        if let Some(guard) = &self.guard {
+            guard.release(Duration::from_secs(10));
+        }
+    }
+
+    fn paused(&self) -> bool {
+        self.guard.as_ref().is_some_and(thermal::Guard::paused)
     }
 
     /// Monta o app a partir de um contexto do egui (sem janela), para os testes poderem criá-lo.
@@ -227,6 +257,8 @@ impl App {
             device: None,
             used_adb: false,
             used_gradle: false,
+            guard: None,
+            was_paused: false,
             focus_folder: false,
             installed,
             accepted: sdk::accepted_licenses(&sdk_root),
@@ -273,6 +305,16 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        let paused = self.paused();
+        if paused != self.was_paused {
+            self.was_paused = paused;
+            let temp = self.guard.as_ref().and_then(thermal::Guard::temperature).unwrap_or(0);
+            self.log.push(if paused {
+                format!("Pausado para esfriar: CPU a {temp} °C (seu limite é {} °C).", self.setup.temp_limit)
+            } else {
+                format!("Continuando: CPU a {temp} °C.")
+            });
+        }
         if let Some(rx) = &self.catalog_rx
             && let Ok((cat, warnings)) = rx.try_recv()
         {
@@ -748,6 +790,7 @@ impl App {
             && let Some(i) = self.running.iter().position(|(n, _, _)| *n == name)
         {
             let (_, port, mut child) = self.running.remove(i);
+            self.release_guard();
             avd::stop(&self.sdk_root, &mut child, port);
             self.log.push(format!("{name} parado."));
         }
@@ -1863,6 +1906,8 @@ fn tree(ui: &mut egui::Ui, dir: &Path, to_open: &mut Option<PathBuf>, selected: 
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Primeiro o vigia: descartá-lo continua tudo o que estiver pausado.
+        self.guard = None;
         // Desliga os servidores de linguagem e o logcat com educação; o `Drop` mata o que sobrar.
         self.ac.shutdown();
         self.logcat.disconnect();
@@ -1922,6 +1967,16 @@ impl eframe::App for App {
                     if self.setup.economy {
                         ui.label(small("Modo econômico".into()));
                     }
+                    if let Some(temp) = self.guard.as_ref().and_then(thermal::Guard::temperature) {
+                        let text = match self.setup.limit() {
+                            _ if self.paused() => RichText::new(format!("Pausado para esfriar: CPU {temp} °C")).small().color(WARNING),
+                            Some(limit) => small(format!("CPU {temp} °C / máx. {limit} °C")),
+                            None => small(format!("CPU {temp} °C (vigia desligado)")),
+                        };
+                        if ui.add(egui::Button::new(text).frame(false)).on_hover_text("Mudar o limite de temperatura").clicked() {
+                            self.show_setup = true;
+                        }
+                    }
                 });
             });
 
@@ -1974,7 +2029,13 @@ impl eframe::App for App {
                 .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(8.0))
                 .show(ui, |ui| {
                     let port = self.running.first().map(|(_, p, _)| *p);
-                    self.sim.ui(ui, &self.sdk_root, port);
+                    // Com o emulador pausado, um toque ficaria na fila e travaria a janela.
+                    if port.is_some() && self.paused() {
+                        theme::section(ui, "SIMULADOR");
+                        ui.colored_label(WARNING, "Pausado para o computador esfriar.");
+                    } else {
+                        self.sim.ui(ui, &self.sdk_root, port);
+                    }
                 });
         } else {
             self.sim.stop();

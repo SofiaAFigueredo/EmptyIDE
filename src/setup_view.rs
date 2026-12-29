@@ -3,10 +3,11 @@
 use super::{App, flavor};
 use crate::catalog::{self, Kind};
 use crate::components::{self, Language};
-#[cfg(test)]
+use crate::highlight;
 use crate::components::Setup;
 use crate::sdk;
 use crate::theme::{self, ERROR, MUTED, STRONG, SUCCESS, WARNING};
+use crate::thermal;
 use eframe::egui::{self, RichText};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver};
@@ -77,8 +78,9 @@ impl App {
                     ui.add_space(12.0);
                     let before = self.setup.clone();
                     self.choice_cards(ui);
+                    self.temperature_card(ui);
                     if self.setup != before {
-                        self.setup_changed();
+                        self.setup_changed(&before);
                     }
                     self.download_card(ui);
                     self.installed_card(ui);
@@ -118,6 +120,40 @@ impl App {
             note(
                 ui,
                 "Compila com 2 trabalhadores em prioridade baixa, encerra o Gradle parado há 2 minutos e limita o emulador a 2 núcleos. Compilar fica mais lento. Não é um limite de temperatura.",
+            );
+        });
+    }
+
+    fn temperature_card(&mut self, ui: &mut egui::Ui) {
+        let now = self.guard.as_ref().and_then(thermal::Guard::temperature);
+        theme::card(ui, "Temperatura máxima", |ui| {
+            if !cfg!(target_os = "linux") {
+                note(ui, "O vigia de temperatura por enquanto só funciona no Linux.");
+                return;
+            }
+            ui.checkbox(&mut self.setup.temp_guard, "Pausar quando o computador esquentar demais");
+            ui.add_enabled(
+                self.setup.temp_guard,
+                egui::Slider::new(&mut self.setup.temp_limit, thermal::MIN_LIMIT..=thermal::MAX_LIMIT).text("°C, no máximo"),
+            );
+            match now {
+                Some(t) => {
+                    ui.label(format!("CPU agora: {t} °C"));
+                    if self.setup.temp_guard && t >= thermal::pause_at(self.setup.temp_limit) {
+                        ui.colored_label(WARNING, "Seu computador já está nessa temperatura: tudo ficará pausado até esfriar.");
+                    }
+                }
+                None => {
+                    ui.colored_label(WARNING, "Não achei um sensor de CPU neste computador: o vigia não tem o que ler.");
+                }
+            }
+            note(
+                ui,
+                &format!(
+                    "Pausa a {} °C o que o app iniciou (compilação, emulador, autocomplete e terminal) e continua ao esfriar. \
+                     Outros programas não são controlados, e a temperatura ainda pode passar do limite por um instante.",
+                    thermal::pause_at(self.setup.temp_limit)
+                ),
             );
         });
     }
@@ -284,6 +320,10 @@ impl App {
     }
 
     pub(super) fn stop_language_servers(&mut self) {
+        // Um servidor pausado não responderia ao pedido de encerrar.
+        if [highlight::Lang::Java, highlight::Lang::Kotlin].into_iter().any(|l| self.ac.client(l).is_some()) {
+            self.release_guard();
+        }
         self.ac.shutdown();
         for t in &mut self.tabs {
             t.lsp_version = 0;
@@ -293,12 +333,18 @@ impl App {
     }
 
     /// Grava as escolhas e aplica o que vale na hora.
-    fn setup_changed(&mut self) {
+    fn setup_changed(&mut self, before: &Setup) {
         if let Err(e) = self.setup.save(&self.sdk_root) {
             self.log.push(format!("Não gravei suas escolhas: {e}"));
         }
-        self.stop_language_servers();
-        self.confirm_remove = None;
+        if let Some(guard) = &self.guard {
+            guard.set_limit(self.setup.limit());
+        }
+        // Mexer no limite de temperatura não reinicia o autocomplete.
+        if !self.setup.same_tools(before) {
+            self.stop_language_servers();
+            self.confirm_remove = None;
+        }
     }
 
     /// Uma frase sobre o que ainda falta, para a barra de status e a tela inicial.

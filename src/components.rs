@@ -2,6 +2,7 @@
 //! e daqui saem os tipos de pacote necessários.
 
 use crate::catalog::{Catalog, Kind};
+use crate::thermal;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,10 @@ pub struct Setup {
     pub cmdline: bool,
     /// Menos memória e calor: Gradle e emulador com poucos núcleos e prioridade baixa.
     pub economy: bool,
+    /// Pausar o que o app roda quando a CPU chega perto de `temp_limit`.
+    pub temp_guard: bool,
+    /// Até quantos °C a pessoa aceita que o computador esquente.
+    pub temp_limit: u32,
 }
 
 impl Default for Setup {
@@ -44,6 +49,8 @@ impl Default for Setup {
             sources: false,
             cmdline: false,
             economy: true,
+            temp_guard: true,
+            temp_limit: thermal::DEFAULT_LIMIT,
         }
     }
 }
@@ -53,6 +60,16 @@ fn file(root: &Path) -> PathBuf {
 }
 
 impl Setup {
+    /// O limite de temperatura em vigor; `None` com o vigia desligado.
+    pub fn limit(&self) -> Option<u32> {
+        self.temp_guard.then_some(self.temp_limit)
+    }
+
+    /// `true` se as escolhas que mudam pacotes ou servidores são as mesmas de `other`.
+    pub fn same_tools(&self, other: &Setup) -> bool {
+        Setup { temp_guard: other.temp_guard, temp_limit: other.temp_limit, ..self.clone() } == *other
+    }
+
     /// Os tipos de pacote que as escolhas pedem, sem repetição (a imagem do emulador é à parte).
     pub fn kinds(&self) -> Vec<Kind> {
         let autocomplete = |lang: Language| self.autocomplete && self.language == lang;
@@ -81,8 +98,8 @@ impl Setup {
             Language::Java => "java",
         };
         format!(
-            "language={language}\nbuild={}\nphone={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\neconomy={}\n",
-            self.build, self.phone, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline, self.economy
+            "language={language}\nbuild={}\nphone={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\neconomy={}\ntemp_guard={}\ntemp_limit={}\n",
+            self.build, self.phone, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline, self.economy, self.temp_guard, self.temp_limit
         )
     }
 
@@ -100,6 +117,12 @@ impl Setup {
                 "sources" => s.sources = on,
                 "cmdline" => s.cmdline = on,
                 "economy" => s.economy = on,
+                "temp_guard" => s.temp_guard = on,
+                "temp_limit" => {
+                    if let Ok(limit) = value.trim().parse::<u32>() {
+                        s.temp_limit = limit.clamp(thermal::MIN_LIMIT, thermal::MAX_LIMIT);
+                    }
+                }
                 _ => {}
             }
         }
@@ -205,10 +228,20 @@ mod tests {
             [("emulator", "1.0.0"), ("ndk;28.0.1", "28.0.1")].into_iter().map(|(a, b)| (a.to_owned(), b.to_owned())).collect();
         let inferred = Setup::load(&root, &installed);
         assert!(inferred.emulator && inferred.native && !inferred.phone && !inferred.sources);
-        let mine = Setup { language: Language::Java, emulator: true, economy: false, ..Setup::default() };
+        let mine = Setup { language: Language::Java, emulator: true, economy: false, temp_limit: 88, ..Setup::default() };
         mine.save(&root).unwrap();
         assert_eq!(Setup::load(&root, &installed), mine);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_temperature_limit_is_the_persons_choice() {
+        let s = Setup::from_text("temp_limit=82\n");
+        assert_eq!(s.limit(), Some(82));
+        assert_eq!(Setup::from_text("temp_guard=false\n").limit(), None);
+        assert_eq!(Setup::from_text("temp_limit=20\n").temp_limit, thermal::MIN_LIMIT);
+        assert_eq!(Setup::from_text("temp_limit=abc\n").temp_limit, thermal::DEFAULT_LIMIT);
+        assert!(s.same_tools(&Setup::default()) && !s.same_tools(&Setup { native: true, ..Setup::default() }));
     }
 
     #[test]
