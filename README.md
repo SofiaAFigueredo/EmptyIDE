@@ -61,8 +61,8 @@ de novo.
 
 ## Criar e compilar um projeto
 
-No Explorador, **Novo projeto** gera um app Kotlin ou Java, conforme a escolha em Componentes (plugin do Android para Gradle 9.4.1, Kotlin embutido,
-sem AndroidX) e **Compilar** roda `gradle assembleDebug` com o JDK, o SDK e o cache do Gradle do próprio
+Na tela inicial ou no menu Arquivo, **Novo projeto** gera um app Kotlin ou Java, conforme a escolha em Componentes (plugin do Android para Gradle 9.4.1, Kotlin embutido,
+sem AndroidX) e **Compilar** (o martelo na barra de ferramentas, ou o menu Executar) roda `gradle assembleDebug` com o JDK, o SDK e o cache do Gradle do próprio
 app, mostrando a saída no painel inferior. **Executar** instala o APK no primeiro emulador em
 execução e abre o app. Verificado de ponta a ponta: o projeto novo compila em ~1 min (depois de baixar
 o plugin e as dependências), gera um APK de ~855 KB e aparece na tela do emulador.
@@ -92,7 +92,8 @@ botão **Compactar imagens** faz o mesmo nas já instaladas. Medido nas três im
 
 ## Estado atual
 
-- [x] Casca estilo VS Code: barra de atividades, barra lateral, abas, painel de saída, barra de status
+- [x] Moldura do app: menu no topo, navegação lateral, abas com barra de ferramentas, painel de saída, barra de status
+- [x] Tela inicial com projetos recentes e atalhos, e busca rápida (Ctrl+K)
 - [x] Explorador de arquivos e editor de texto com abas (Ctrl+S salva)
 - [x] Limite de temperatura escolhido pela pessoa, pausando o que o app roda (Linux)
 - [x] Componentes: instalar só o que vai usar, ver o espaço em disco e remover
@@ -122,7 +123,7 @@ O painel inferior tem três abas: **Saída** (downloads, Gradle, emulador), **Lo
 ## Simulador (a tela do app dentro do app)
 
 O emulador roda **sem janela** e a tela dele aparece num painel à direita do app (ícone do celular na barra
-de atividades, ou automaticamente ao iniciar um emulador e ao usar **Executar**). Dá para usar o app como num
+de ferramentas, ou automaticamente ao iniciar um emulador e ao usar **Executar**). Dá para usar o app como num
 celular:
 
 - **Mouse** é o dedo: clicar toca, arrastar arrasta (em tempo real) e a roda do mouse rola a tela.

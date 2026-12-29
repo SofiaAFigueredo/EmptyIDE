@@ -3,7 +3,7 @@
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, RichText, Stroke};
 use std::sync::Arc;
 
-/// O nome que aparece na janela. Os dados continuam na pasta `EmptyIDE`.
+/// O nome que aparece na janela.
 pub const APP_NAME: &str = "EmptyIDE";
 
 /// Fundo do editor e da tela inicial.
