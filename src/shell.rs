@@ -229,23 +229,18 @@ impl App {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     egui::ScrollArea::horizontal().id_salt("tabs").show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
-                        if self.at_home() && file_tab(ui, Some(Icon::Home), "", "Bem-vindo", true) == (false, true) {
+                        if self.at_home() && file_tab(ui, Some(Icon::Home), NO_BADGE, "Bem-vindo", true) == (false, true) {
                             self.show_home = false;
                         }
                         if self.show_setup {
-                            let (_, closed) = file_tab(ui, Some(Icon::Components), "", "Componentes", true);
+                            let (_, closed) = file_tab(ui, Some(Icon::Components), NO_BADGE, "Componentes", true);
                             if closed {
                                 self.show_setup = false;
                             }
                         }
                         for (i, t) in self.tabs.iter().enumerate() {
                             let name = t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            let badge = match highlight::lang_for(&t.path) {
-                                highlight::Lang::Kotlin => "K",
-                                highlight::Lang::Java => "J",
-                                highlight::Lang::Xml => "<>",
-                                _ => "≡",
-                            };
+                            let badge = file_badge(&t.path);
                             let title = if t.dirty { format!("• {name}") } else { name };
                             let on = i == self.active && !self.at_home() && !self.show_setup;
                             let (clicked, closed) = file_tab(ui, None, badge, &title, on);
@@ -465,6 +460,18 @@ impl App {
     }
 }
 
+const NO_BADGE: (&str, Color32) = ("", MUTED);
+
+/// A letra colorida que identifica o tipo do arquivo.
+pub(super) fn file_badge(path: &std::path::Path) -> (&'static str, Color32) {
+    match highlight::lang_for(path) {
+        highlight::Lang::Kotlin => ("K", Color32::from_rgb(0xb1, 0x7b, 0xff)),
+        highlight::Lang::Java => ("J", Color32::from_rgb(0xff, 0xa2, 0x57)),
+        highlight::Lang::Xml => ("<>", SUCCESS),
+        _ => ("•", MUTED),
+    }
+}
+
 /// Uma linha do menu lateral.
 fn nav_item(ui: &mut egui::Ui, icon: Icon, text: &str, on: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), egui::Sense::click());
@@ -500,7 +507,7 @@ fn rail_item(ui: &mut egui::Ui, icon: Icon, tip: &str, on: bool) -> bool {
 }
 
 /// Uma aba do topo. Devolve `(clicada, fechada)`.
-fn file_tab(ui: &mut egui::Ui, icon: Option<Icon>, badge: &str, title: &str, on: bool) -> (bool, bool) {
+fn file_tab(ui: &mut egui::Ui, icon: Option<Icon>, badge: (&str, Color32), title: &str, on: bool) -> (bool, bool) {
     let (mut clicked, mut closed) = (false, false);
     let tab = frame(if on { BG } else { SIDEBAR }).inner_margin(egui::Margin::symmetric(12, 0)).show(ui, |ui| {
         ui.set_height(38.0);
@@ -510,13 +517,7 @@ fn file_tab(ui: &mut egui::Ui, icon: Option<Icon>, badge: &str, title: &str, on:
                 icons::show(ui, icon, 16.0, ACCENT);
             }
             None => {
-                let color = match badge {
-                    "K" => Color32::from_rgb(0xb1, 0x7b, 0xff),
-                    "J" => Color32::from_rgb(0xff, 0xa2, 0x57),
-                    "<>" => SUCCESS,
-                    _ => MUTED,
-                };
-                ui.label(RichText::new(badge).font(theme::bold(12.0)).color(color));
+                ui.label(RichText::new(badge.0).font(theme::bold(12.0)).color(badge.1));
             }
         }
         let color = if on { STRONG } else { MUTED };

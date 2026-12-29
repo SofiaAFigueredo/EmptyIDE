@@ -18,7 +18,6 @@ pub enum Icon {
     Terminal,
     More,
     Chevron,
-    Arrow,
     Close,
     Check,
     FilePlus,
@@ -101,10 +100,6 @@ pub fn draw(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::More => [5.0, 12.0, 19.0].into_iter().for_each(|y| dot(12.0, y, 1.8)),
         Icon::Chevron => line(&[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
-        Icon::Arrow => {
-            line(&[(4.0, 12.0), (20.0, 12.0)]);
-            line(&[(14.0, 6.0), (20.0, 12.0), (14.0, 18.0)]);
-        }
         Icon::Close => {
             line(&[(6.5, 6.5), (17.5, 17.5)]);
             line(&[(17.5, 6.5), (6.5, 17.5)]);

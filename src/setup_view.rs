@@ -14,6 +14,8 @@ use std::sync::mpsc::{self, Receiver};
 
 /// Nome, na lista de instalados, do cache de dependências baixado pelo Gradle (não é um pacote).
 const GRADLE_CACHE: &str = "gradle-home";
+/// A partir desta largura, a tela de Componentes usa duas colunas.
+const TWO_COLUMNS: f32 = 900.0;
 
 /// Espaço em disco de cada item instalado, medido numa thread (o NDK tem milhares de arquivos).
 #[derive(Default)]
@@ -66,7 +68,9 @@ impl App {
     pub(super) fn setup_page(&mut self, ui: &mut egui::Ui) {
         self.disk.update(&self.sdk_root, &self.installed, ui.ctx());
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let width = ui.available_width().min(760.0);
+            // Numa janela larga, as escolhas ficam à esquerda e o resultado delas à direita.
+            let two = ui.available_width() >= TWO_COLUMNS;
+            let width = ui.available_width().min(if two { 1180.0 } else { 760.0 });
             let side = ((ui.available_width() - width) / 2.0).max(0.0);
             ui.horizontal(|ui| {
                 ui.add_space(side);
@@ -75,18 +79,32 @@ impl App {
                     ui.add_space(16.0);
                     ui.label(RichText::new("O que você vai usar?").heading().color(STRONG));
                     ui.label(RichText::new("O app baixa só o que estiver marcado. Dá para mudar quando quiser.").color(MUTED));
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
                     let before = self.setup.clone();
-                    self.choice_cards(ui);
-                    self.temperature_card(ui);
-                    if self.setup != before {
-                        self.setup_changed(&before);
+                    if two {
+                        ui.columns(2, |columns| {
+                            self.choice_cards(&mut columns[0]);
+                            self.temperature_card(&mut columns[0]);
+                            self.apply_choices(&before);
+                            self.download_card(&mut columns[1]);
+                            self.installed_card(&mut columns[1]);
+                        });
+                    } else {
+                        self.choice_cards(ui);
+                        self.temperature_card(ui);
+                        self.apply_choices(&before);
+                        self.download_card(ui);
+                        self.installed_card(ui);
                     }
-                    self.download_card(ui);
-                    self.installed_card(ui);
                 });
             });
         });
+    }
+
+    fn apply_choices(&mut self, before: &Setup) {
+        if self.setup != *before {
+            self.setup_changed(before);
+        }
     }
 
     fn choice_cards(&mut self, ui: &mut egui::Ui) {
@@ -185,7 +203,7 @@ impl App {
         let mut chosen = None;
         ui.horizontal(|ui| {
             ui.label("Imagem:");
-            egui::ComboBox::from_id_salt("setup-image").selected_text(current).width(420.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("setup-image").selected_text(current).width((ui.available_width() - 8.0).min(420.0)).show_ui(ui, |ui| {
                 for p in images {
                     let on = self.selected_image.as_deref() == Some(p.path.as_str());
                     if ui.selectable_label(on, describe(p, self.installed.contains_key(&p.path))).clicked() {
@@ -275,12 +293,17 @@ impl App {
                 .map(|p| (p.clone(), components::label(p), self.setup.removable_reason(p, &self.catalog)))
                 .chain((cache > 0).then(|| (GRADLE_CACHE.to_owned(), "Cache do Gradle (dependências baixadas)".to_owned(), None)))
                 .collect();
-            egui::Grid::new("setup-installed").num_columns(4).spacing([18.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("setup-installed").num_columns(3).spacing([16.0, 8.0]).show(ui, |ui| {
                 for (path, label, reason) in rows {
-                    ui.label(label);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(300.0);
+                        ui.label(label);
+                        if let Some(reason) = reason {
+                            ui.label(RichText::new(reason).small().color(WARNING));
+                        }
+                    });
                     let size = self.disk.sizes.get(&path).map_or_else(|| "…".to_owned(), |s| catalog::human_size(*s));
                     ui.label(RichText::new(size).color(MUTED));
-                    ui.label(RichText::new(reason.unwrap_or("")).small().color(WARNING));
                     let confirming = self.confirm_remove.as_deref() == Some(path.as_str());
                     let text = if confirming { RichText::new("Confirmar").color(ERROR) } else { RichText::new("Remover") };
                     let button = ui

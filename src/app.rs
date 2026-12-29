@@ -208,6 +208,9 @@ pub struct App {
     term_folder: PathBuf,
     new_project: Option<(String, String)>,
     build_rx: Option<Receiver<BuildMsg>>,
+    build_started: Instant,
+    /// Deu certo? Quanto demorou?
+    last_build: Option<(bool, Duration)>,
     run_rx: Option<Receiver<RunMsg>>,
     last_apk: Option<PathBuf>,
     log: Vec<String>,
@@ -319,6 +322,8 @@ impl App {
             running: Vec::new(),
             new_project: None,
             build_rx: None,
+            build_started: Instant::now(),
+            last_build: None,
             run_rx: None,
             last_apk: None,
             log: vec!["Lendo o catálogo oficial do Google…".into()],
@@ -379,6 +384,7 @@ impl App {
         }
         if let Some(r) = build_done {
             self.build_rx = None;
+            self.last_build = Some((r.is_ok(), self.build_started.elapsed()));
             self.disk.invalidate();
             match r {
                 Ok(Some(apk)) => {
@@ -600,13 +606,16 @@ impl App {
         ui.separator();
         let mut to_open = None;
         let (mut select, mut new_in) = (None, None);
+        // O arquivo aberto fica marcado na árvore.
+        let open = self.tabs.get(self.active).map(|t| t.path.clone()).unwrap_or_default();
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             let folder = self.folder.clone();
             let root_name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
             if ui.selectable_label(self.explorer_sel == folder, format!("{root_name}  (pasta raiz)")).clicked() {
                 select = Some(folder.clone());
             }
-            tree(ui, &folder, &mut to_open, &self.explorer_sel, &mut select, &mut new_in);
+            let selected = if self.explorer_sel == folder { &open } else { &self.explorer_sel };
+            tree(ui, &folder, &mut to_open, selected, &mut select, &mut new_in);
         });
         if let Some(p) = select {
             self.explorer_sel = p;
@@ -641,7 +650,7 @@ impl App {
     }
 
     fn phone_section(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Celular (USB)").strong().color(STRONG));
+        ui.label(theme::title("Celular (USB)", 14.0));
         if !self.installed.contains_key("platform-tools") {
             ui.label(RichText::new("Instale o adb em Componentes.").small().color(MUTED));
             return;
@@ -654,21 +663,18 @@ impl App {
             );
         }
         for d in &self.phones {
-            ui.horizontal(|ui| {
-                ui.label(d.title());
-                let (text, color) = match d.state.as_str() {
-                    "device" => ("pronto", SUCCESS),
-                    "unauthorized" => ("aceite o aviso na tela do celular", WARNING),
-                    "no permissions" => ("sem permissão de USB (faltam regras udev)", ERROR),
-                    other => (other, WARNING),
-                };
-                ui.label(RichText::new(text).small().color(color));
-            });
+            let (text, color) = match d.state.as_str() {
+                "device" => ("Pronto", SUCCESS),
+                "unauthorized" => ("Aceite o aviso na tela do celular", WARNING),
+                "no permissions" => ("Sem permissão de USB (faltam regras udev)", ERROR),
+                other => (other, WARNING),
+            };
+            device_card(ui, d.title(), text, color, |_| {});
         }
     }
 
     fn avd_section(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Emulador").strong().color(STRONG));
+        ui.label(theme::title("Emuladores", 14.0));
         let ready = self.installed.contains_key("emulator") && self.installed.contains_key("platform-tools");
         // Um botão "Criar" para cada imagem instalada que ainda não tem dispositivo virtual.
         let missing: Vec<Package> = self
@@ -694,15 +700,14 @@ impl App {
         let mut stop = None;
         for name in &self.avds {
             let running = self.running.iter().any(|(n, _, _)| n == name);
-            ui.horizontal(|ui| {
-                ui.label(name);
+            let (state, color) = if running { ("Iniciado", SUCCESS) } else { ("Parado", MUTED) };
+            device_card(ui, name, state, color, |ui| {
                 if running {
-                    ui.label(RichText::new("em execução").small().color(SUCCESS));
-                    if ui.small_button("parar").clicked() {
+                    if icons::button(ui, Icon::Stop, "Parar", true, ERROR).clicked() {
                         stop = Some(name.clone());
                     }
                 } else {
-                    if ui.add_enabled(ready, egui::Button::new("Iniciar")).clicked() {
+                    if icons::button(ui, Icon::Play, "Iniciar", ready, SUCCESS).clicked() {
                         start = Some(name.clone());
                     }
                     if ui.small_button("excluir").clicked() {
@@ -783,6 +788,9 @@ impl App {
         let economy = self.setup.economy;
         self.used_gradle = true;
         self.build_problems.clear();
+        self.build_started = Instant::now();
+        self.bottom_open = true;
+        self.bottom = Bottom::Output;
         self.log.push(format!("Compilando {}…", project.display()));
         self.build_rx = Some(rx);
         std::thread::spawn(move || {
@@ -821,6 +829,9 @@ impl App {
 
     /// Saída do app (downloads, Gradle, emulador). Linhas de erro com arquivo e linha abrem o editor.
     fn output_view(&mut self, ui: &mut egui::Ui) {
+        if let Some((ok, took)) = self.last_build.filter(|_| self.build_rx.is_none()) {
+            build_banner(ui, ok, took);
+        }
         let mut jump = None;
         let row = ui.text_style_height(&egui::TextStyle::Small) + 2.0;
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show_rows(ui, row, self.log.len(), |ui, range| {
@@ -1770,6 +1781,41 @@ fn source_name(lang: highlight::Lang) -> &'static str {
     }
 }
 
+/// A faixa com o resultado da última compilação.
+fn build_banner(ui: &mut egui::Ui, ok: bool, took: Duration) {
+    let (icon, color, text) = if ok {
+        (Icon::Check, SUCCESS, "Build concluído com sucesso!")
+    } else {
+        (Icon::Close, ERROR, "A compilação falhou")
+    };
+    ui.horizontal(|ui| {
+        icons::show(ui, icon, 20.0, color);
+        ui.label(theme::title(text, 14.0));
+        ui.label(RichText::new(format!("Tempo: {:.1} s", took.as_secs_f32()).replace('.', ",")).small().color(MUTED));
+    });
+}
+
+/// Um aparelho na barra Dispositivos: nome, estado e, à direita, as ações.
+fn device_card(ui: &mut egui::Ui, name: &str, state: &str, color: Color32, actions: impl FnOnce(&mut egui::Ui)) {
+    theme::card_frame().inner_margin(10.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            icons::show(ui, Icon::Phone, 22.0, ACCENT);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(name).color(STRONG));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 12.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, color);
+                    ui.label(RichText::new(state).small().color(color));
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+        });
+    });
+}
+
 /// Problemas de um arquivo aberto: o que o servidor de linguagem publicou mais o que o Gradle reclamou.
 fn tab_problems(ac: &AutoComplete, build: &HashMap<String, (PathBuf, Vec<Problem>)>, t: &Tab, lang: highlight::Lang, uri: &str) -> Vec<Problem> {
     let mut out = Vec::new();
@@ -1823,8 +1869,14 @@ fn tree(ui: &mut egui::Ui, dir: &Path, to_open: &mut Option<PathBuf>, selected: 
                     ui.close();
                 }
             });
-        } else if ui.selectable_label(false, format!("   {name}")).clicked() {
-            *to_open = Some(path);
+        } else {
+            let (badge, color) = shell::file_badge(&path);
+            let mut job = egui::text::LayoutJob::default();
+            job.append(badge, 2.0, egui::TextFormat::simple(theme::bold(11.0), color));
+            job.append(&name, 7.0, egui::TextFormat::simple(egui::FontId::proportional(13.5), theme::TEXT));
+            if ui.selectable_label(path == selected, job).clicked() {
+                *to_open = Some(path);
+            }
         }
     }
 }

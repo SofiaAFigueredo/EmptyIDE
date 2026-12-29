@@ -8,6 +8,8 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+/// Largura da moldura desenhada em volta da tela.
+const BEZEL: f32 = 10.0;
 const MUTED: Color32 = Color32::from_rgb(0x85, 0x85, 0x85);
 /// Intervalo mínimo entre dois eventos de movimento enviados ao dispositivo.
 const MOVE_EVERY: Duration = Duration::from_millis(20);
@@ -200,9 +202,12 @@ impl SimulatorView {
         ctx.request_repaint_after(Duration::from_millis(33));
 
         let (Some(tex), Some((w, h))) = (texture.as_ref(), *frame_size) else { return };
-        let size = fit(ui.available_size(), w, h);
-        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        let size = fit(ui.available_size() - egui::Vec2::splat(2.0 * BEZEL), w, h);
+        let (outer, resp) = ui.allocate_exact_size(size + egui::Vec2::splat(2.0 * BEZEL), egui::Sense::click_and_drag());
+        let rect = outer.shrink(BEZEL);
         *image_rect = Some(rect);
+        // A moldura do celular.
+        ui.painter().rect(outer, 24.0, Color32::from_rgb(0x0b, 0x0c, 0x12), egui::Stroke::new(1.5, Color32::from_rgb(0x43, 0x48, 0x66)), egui::StrokeKind::Inside);
         ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
         ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
 
