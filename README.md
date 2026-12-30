@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/app-icon.png" alt="EmptyIDE logo: the empty set symbol" width="96">
-</p>
-
 <h1 align="center">EmptyIDE</h1>
 
 <p align="center"><b>English</b> · <a href="README.pt-BR.md">Português (Brasil)</a></p>
