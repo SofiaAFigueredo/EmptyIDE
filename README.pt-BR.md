@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/app-icon.png" alt="Logo do EmptyIDE: o símbolo de conjunto vazio" width="96">
-</p>
-
 <h1 align="center">EmptyIDE</h1>
 
 <p align="center"><a href="README.md">English</a> · <b>Português (Brasil)</b></p>
