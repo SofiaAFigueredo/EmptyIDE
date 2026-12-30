@@ -2,6 +2,7 @@
 //! com os servidores de linguagem reais (precisam estar instalados pelo app, em Componentes).
 
 use super::*;
+use crate::components::Setup;
 use eframe::egui::{Event, Key, Modifiers};
 use std::time::{Duration, Instant};
 
@@ -71,6 +72,7 @@ fn open(name: &str, file: &str, code: &str, lang: highlight::Lang) -> Harness {
     assert_eq!(app.tabs.len(), 1, "o arquivo deveria ter aberto numa aba");
     let id = egui::Id::unique(("editor", &app.tabs[0].path));
     let mut h = Harness { ctx, app, id };
+    h.app.setup = Setup { full_autocomplete: true, ..Setup::default() };
     h.wait("servidor de linguagem pronto e documento aberto", 180, |a| a.ac.client(lang).is_some() && a.tabs[0].lsp_version > 0);
     h
 }
@@ -109,6 +111,69 @@ fn drive(h: &mut Harness, after: &str, typed: &str, pick: &str) -> String {
     h.frame(vec![]);
     assert!(h.app.popup.is_none(), "o popup deveria ter fechado ao aceitar");
     h.app.tabs[0].text.clone()
+}
+
+/// Um arquivo aberto com o autocomplete leve: nenhum servidor sobe.
+fn open_light(name: &str, code: &str) -> Harness {
+    let project = std::env::temp_dir().join(format!("emptyide-leve-ui-{name}-{}", std::process::id()));
+    let path = project.join("Main.kt");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(&path, code).unwrap();
+    let ctx = egui::Context::default();
+    let app = App::build(&ctx, vec![project.display().to_string(), path.display().to_string()]);
+    let id = egui::Id::unique(("editor", &app.tabs[0].path));
+    let mut h = Harness { ctx, app, id };
+    h.app.setup = Setup::default();
+    h.frame(vec![]);
+    h
+}
+
+fn type_text(h: &mut Harness, typed: &str) {
+    for ch in typed.chars() {
+        h.frame(vec![Event::Text(ch.to_string())]);
+    }
+    h.frame(vec![]);
+}
+
+#[test]
+fn light_autocomplete_opens_while_typing_and_accepting_does_not_reopen_it() {
+    let mut h = open_light("nomes", "fun main() {\n    val contador = 1\n    \n}\n");
+    h.put_cursor_after("= 1\n    ");
+    type_text(&mut h, "co");
+    assert!(h.app.popup.is_some(), "abre sozinho na segunda letra");
+    assert!(h.app.ac.client(highlight::Lang::Kotlin).is_none(), "sem servidor");
+    h.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    h.frame(vec![]);
+    assert!(h.app.popup.is_none());
+    assert!(h.app.tabs[0].text.contains("    contador\n}"), "{}", h.app.tabs[0].text);
+
+    // Desligado, não abre.
+    h.app.setup.suggest = false;
+    type_text(&mut h, " co");
+    assert!(h.app.popup.is_none());
+}
+
+/// Com o `android.jar`: método de uma variável e classe nova com o `import`.
+#[test]
+#[ignore = "precisa de uma plataforma do Android instalada pelo app"]
+fn light_autocomplete_knows_android() {
+    let mut h = open_light("android", "package a.b\n\nfun tela() {\n    val botao = Button(null)\n    \n}\n");
+    h.put_cursor_after("Button(null)\n    ");
+    type_text(&mut h, "botao.setOnClickL");
+    assert!(h.app.popup.is_some(), "sugere os métodos de Button");
+    h.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    h.frame(vec![]);
+    assert!(h.app.tabs[0].text.contains("botao.setOnClickListener()"), "{}", h.app.tabs[0].text);
+
+    h.put_cursor_after("setOnClickListener()");
+    h.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    type_text(&mut h, "LinearLay");
+    h.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    h.frame(vec![]);
+    let text = &h.app.tabs[0].text;
+    println!("{text}");
+    assert!(text.starts_with("package a.b\nimport android.widget.LinearLayout\n"), "{text}");
+    assert!(text.contains("LinearLayout\n"));
 }
 
 /// `cargo test editor_autocomplete_java -- --ignored --nocapture`
@@ -240,4 +305,62 @@ fn gradle_errors_become_problems() {
     assert!(h.app.build_problems.is_empty(), "o problema do Gradle deveria sumir ao editar: {:?}", h.app.build_problems);
     assert!(h.app.all_problems().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// O arquivo escolhido na janela do sistema abre junto com o projeto dele; a pasta escolhida vira o projeto.
+#[test]
+fn a_picked_file_opens_its_project_too() {
+    let root = std::env::temp_dir().join(format!("emptyide-pick-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let code = root.join("app/src/main/java/com/exemplo");
+    std::fs::create_dir_all(&code).unwrap();
+    std::fs::write(root.join("settings.gradle.kts"), "").unwrap();
+    let file = code.join("Main.kt");
+    std::fs::write(&file, "class Main").unwrap();
+
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, Vec::new());
+    // O teste não pode mexer nos recentes de verdade.
+    app.sdk_root = root.join("sdk");
+    app.recent.clear();
+
+    app.picked(Pick::File, Ok(Some(file.clone())));
+    assert_eq!(app.folder, root);
+    assert_eq!(app.tabs.first().map(|t| t.path.clone()), Some(file.clone()));
+    assert_eq!(app.code_dir, code);
+    assert!(!app.show_home);
+
+    app.picked(Pick::Folder, Ok(Some(code.clone())));
+    assert_eq!(app.folder, code);
+    app.picked(Pick::Folder, Ok(None));
+    assert_eq!(app.folder, code, "cancelar não muda nada");
+    assert!(!app.type_path);
+    app.picked(Pick::Folder, Err("sem janela".into()));
+    assert!(app.type_path, "sem a janela do sistema, sobra o campo de digitar");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// O Executar instala quando a compilação termina bem, e não instala quando ela falha.
+#[cfg(unix)]
+#[test]
+fn play_installs_only_after_a_successful_build() {
+    let dir = std::env::temp_dir().join(format!("emptyide-play-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::write(dir.join("app/build.gradle.kts"), "applicationId = \"com.exemplo.x\"\n").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, vec![dir.display().to_string()]);
+    app.sdk_root = dir.clone();
+    // um "emulador" de mentira como aparelho escolhido
+    app.running.push(("teste".into(), 5590, std::process::Command::new("sleep").arg("30").spawn().unwrap()));
+    for (result, installs) in [(Err("falhou".to_owned()), false), (Ok(Some(dir.join("a.apk"))), true)] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.build_rx = Some(rx);
+        app.run_after = Some(app.folder.clone());
+        tx.send(BuildMsg::Done(result)).unwrap();
+        app.poll(&ctx);
+        assert_eq!(app.run_rx.is_some(), installs);
+        assert!(app.run_after.is_none());
+    }
+    let _ = app.running[0].2.kill();
+    let _ = std::fs::remove_dir_all(dir);
 }

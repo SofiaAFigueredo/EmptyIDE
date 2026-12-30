@@ -99,6 +99,7 @@ pub fn list(root: &Path) -> Vec<String> {
 pub fn delete(root: &Path, name: &str) -> Result<(), String> {
     let home = avd_home(root);
     let _ = fs::remove_file(home.join(format!("{name}.ini")));
+    let _ = fs::remove_file(home.join(format!("{name}.host")));
     let dir = home.join(format!("{name}.avd"));
     if dir.exists() {
         fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
@@ -107,6 +108,7 @@ pub fn delete(root: &Path, name: &str) -> Result<(), String> {
 }
 
 fn isolated(cmd: &mut Command, root: &Path) {
+    crate::gpu::restore(cmd);
     cmd.env("ANDROID_SDK_ROOT", root)
         .env("ANDROID_HOME", root)
         .env("ANDROID_AVD_HOME", avd_home(root))
@@ -135,6 +137,51 @@ impl Launch {
     }
 }
 
+/// RAM do Android no modo econômico. Num Android 7 um app simples deixa mais da metade livre.
+const LEAN_RAM_MB: u32 = 768;
+
+/// Como desenhar sem janela. A placa de vídeo do computador gasta uns 170 MB a menos que o SwiftShader e
+/// esquenta menos; sem ela, ou se já falhou aqui, fica o SwiftShader.
+pub fn headless_gpu(root: &Path) -> &'static str {
+    let host = cfg!(target_os = "linux")
+        && Path::new("/dev/dri/renderD128").exists()
+        && (std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some())
+        && !avd_home(root).join("sem-gpu").exists();
+    if host { "host" } else { "swiftshader_indirect" }
+}
+
+/// Chame quando o emulador encerrar com erro. Se ele usava a placa de vídeo e caiu logo ao abrir, as
+/// próximas vezes vão sem ela, e a resposta é `true`.
+pub fn gpu_failed(root: &Path, name: &str) -> bool {
+    let started = fs::metadata(avd_home(root).join(format!("{name}.host"))).and_then(|m| m.modified());
+    let quick = started.ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t < Duration::from_secs(60));
+    if quick {
+        let _ = fs::write(avd_home(root).join("sem-gpu"), "Apague este arquivo para tentar a placa de vídeo de novo.\n");
+    }
+    quick
+}
+
+/// A API do Android de um AVD, lida do `config.ini`.
+fn avd_api(root: &Path, name: &str) -> Option<u32> {
+    let config = fs::read_to_string(avd_home(root).join(format!("{name}.avd")).join("config.ini")).ok()?;
+    // Depois do primeiro boot o emulador regrava o arquivo com espaços em volta do `=`.
+    let rest = config.lines().find_map(|l| {
+        let (key, value) = l.split_once('=')?;
+        (key.trim() == "image.sysdir.1").then(|| value.trim().strip_prefix("system-images/android-"))?
+    })?;
+    rest.split(['/', '.', '-']).next()?.parse().ok()
+}
+
+/// Opções a mais do modo econômico. Só até o Android 7.1, onde foi medido: as versões novas precisam de
+/// mais memória. `-qemu` passa a RAM direto à máquina virtual (o emulador não aceita menos de 1024 MB) e
+/// por isso tem que vir por último.
+fn lean_args(api: Option<u32>) -> Vec<String> {
+    if !api.is_some_and(|a| a <= 25) {
+        return Vec::new();
+    }
+    ["-feature", "-Vulkan", "-qemu", "-m", &LEAN_RAM_MB.to_string()].map(String::from).to_vec()
+}
+
 pub fn launch(root: &Path, name: &str, opts: &Launch) -> Result<Child, String> {
     let emu = emulator_path(root);
     if !emu.exists() {
@@ -154,8 +201,15 @@ pub fn launch(root: &Path, name: &str, opts: &Launch) -> Result<Child, String> {
     if opts.headless {
         cmd.args(["-no-window", "-gpu", &opts.gpu]);
     }
+    let marker = avd_home(root).join(format!("{name}.host"));
+    if opts.headless && opts.gpu == "host" {
+        let _ = fs::write(&marker, "");
+    } else {
+        let _ = fs::remove_file(&marker);
+    }
     if let Some(cores) = opts.cores {
         cmd.args(["-cores", &cores.to_string()]);
+        cmd.args(lean_args(avd_api(root, name)));
     }
     isolated(&mut cmd, root);
     cmd.stdin(Stdio::null())
@@ -368,6 +422,24 @@ mod tests {
         delete(&root, "Teste").unwrap();
         assert!(list(&root).is_empty());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_old_images_get_the_lean_options() {
+        assert_eq!(lean_args(Some(24)), ["-feature", "-Vulkan", "-qemu", "-m", "768"]);
+        assert!(lean_args(Some(30)).is_empty() && lean_args(None).is_empty());
+        let root = std::env::temp_dir().join(format!("emptyide-lean-{}", std::process::id()));
+        let dir = avd_home(&root).join("a.avd");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.ini"), "AvdId=a\nimage.sysdir.1=system-images/android-37.0/default/x86_64/\n").unwrap();
+        assert_eq!(avd_api(&root, "a"), Some(37));
+        fs::write(dir.join("config.ini"), "hw.ramSize = 1536\nimage.sysdir.1 = system-images/android-24/default/x86/\n").unwrap();
+        assert_eq!(avd_api(&root, "a"), Some(24), "como o emulador regrava");
+        assert!(!gpu_failed(&root, "a"), "não usou a placa");
+        fs::write(avd_home(&root).join("a.host"), "").unwrap();
+        assert!(gpu_failed(&root, "a"));
+        assert_eq!(headless_gpu(&root), "swiftshader_indirect");
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Sobe o emulador de verdade, sem janela. Precisa de emulador, platform-tools e das

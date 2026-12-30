@@ -2,8 +2,11 @@
 //! painel inferior e barra de status.
 
 use super::{App, Bottom, View};
+use crate::components::Language;
+use crate::dialog::Pick;
 use crate::highlight;
 use crate::icons::{self, Icon};
+use crate::brand;
 use crate::problems::{self, Problem};
 use crate::theme::{self, ACCENT, BG, BORDER, HOVER, MUTED, SELECTED, SIDEBAR, STRONG, SUCCESS, TEXT, WARNING};
 use crate::thermal;
@@ -21,7 +24,7 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.set_height(40.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-                icons::logo(ui.painter(), rect);
+                brand::logo(ui.painter(), rect, ACCENT);
                 ui.label(theme::title(theme::APP_NAME, 14.5));
                 ui.add_space(20.0);
                 self.menus(ui);
@@ -45,6 +48,9 @@ impl App {
             }
             if item(ui, "Abrir projeto…", "", true) {
                 self.ask_folder();
+            }
+            if item(ui, "Abrir arquivo…", "Ctrl+O", true) {
+                self.ask_file();
             }
             if item(ui, "Salvar", "Ctrl+S", has_tab) {
                 self.save_active();
@@ -78,6 +84,10 @@ impl App {
             if item(ui, "Dispositivos", "", true) {
                 self.go_to(View::Devices);
             }
+            if item(ui, if self.show_preview { "Esconder prévia do layout" } else { "Mostrar prévia do layout" }, "", true) {
+                self.show_preview = !self.show_preview;
+                ui.close();
+            }
             if item(ui, if self.show_sim { "Esconder simulador" } else { "Mostrar simulador" }, "", true) {
                 self.show_sim = !self.show_sim;
             }
@@ -102,7 +112,7 @@ impl App {
                 self.compile(&ctx);
             }
             if item(ui, "Executar", "", can_run) {
-                self.run_app(&ctx);
+                self.play(&ctx);
             }
             if item(ui, "Captura de tela", "", self.target().is_some() && self.run_rx.is_none()) {
                 self.screenshot(&ctx);
@@ -128,10 +138,12 @@ impl App {
         self.new_project = Some(("Meu App".into(), "com.exemplo.meuapp".into()));
     }
 
-    /// Leva ao campo de pasta do Explorador.
     pub(super) fn ask_folder(&mut self) {
-        self.go_to(View::Explorer);
-        self.focus_folder = true;
+        self.pick(Pick::Folder);
+    }
+
+    pub(super) fn ask_file(&mut self) {
+        self.pick(Pick::File);
     }
 
     pub(super) fn go_home(&mut self) {
@@ -290,9 +302,9 @@ impl App {
             self.screenshot(&ctx);
         }
         let run = self.can_run();
-        let tip = run.err().unwrap_or("Executar no aparelho");
+        let tip = run.err().unwrap_or("Compilar e executar no aparelho");
         if icons::button(ui, Icon::Play, tip, run.is_ok(), SUCCESS).clicked() {
-            self.run_app(&ctx);
+            self.play(&ctx);
         }
         let build = self.can_build();
         let tip = build.err().unwrap_or("Compilar");
@@ -336,14 +348,12 @@ impl App {
 
     /// Se dá para executar; senão, o que falta.
     pub(super) fn can_run(&self) -> Result<(), &'static str> {
-        if self.last_apk.is_none() {
-            Err("Compile o projeto antes de executar")
-        } else if self.target().is_none() {
+        if self.target().is_none() {
             Err("Ligue o celular por USB ou inicie um emulador (aba Dispositivos)")
         } else if self.run_rx.is_some() {
             Err("Instalando…")
         } else {
-            Ok(())
+            self.can_build()
         }
     }
 
@@ -377,12 +387,7 @@ impl App {
                 if errors + warnings > 0 && ui.add(egui::Button::new(small(format!("{errors} erro(s), {warnings} aviso(s)"))).frame(false)).clicked() {
                     self.open_panel(Bottom::Problems);
                 }
-                if self.setup.autocomplete
-                    && let Some(t) = self.tabs.get(self.active)
-                    && let Some(status) = self.ac.status(&self.sdk_root, highlight::lang_for(&t.path))
-                {
-                    ui.label(small(status));
-                }
+                self.autocomplete_menu(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(temp) = self.guard.as_ref().and_then(thermal::Guard::temperature) {
                         let text = match self.setup.limit() {
@@ -413,6 +418,45 @@ impl App {
                 });
             });
         });
+    }
+
+    /// O interruptor do autocomplete, sempre à mão na barra de status, com o limite de memória.
+    fn autocomplete_menu(&mut self, ui: &mut egui::Ui) {
+        let active = self.tabs.get(self.active).map(|t| highlight::lang_for(&t.path));
+        let lang = match active {
+            Some(highlight::Lang::Kotlin) => highlight::Lang::Kotlin,
+            Some(highlight::Lang::Java) => highlight::Lang::Java,
+            _ if self.setup.language == Language::Java => highlight::Lang::Java,
+            _ => highlight::Lang::Kotlin,
+        };
+        let name = if lang == highlight::Lang::Java { "Java" } else { "Kotlin" };
+        let on = self.setup.suggesting();
+        let mode = match (on, self.setup.full_autocomplete) {
+            (false, _) => "desligado",
+            (true, false) => "leve",
+            (true, true) => "completo",
+        };
+        let title = RichText::new(format!("Autocomplete {name}: {mode}"))
+            .small()
+            .color(if on { TEXT } else { MUTED });
+        ui.menu_button(title, |ui| {
+            let mut wanted = on;
+            if ui.checkbox(&mut wanted, "Sugestões enquanto digita").changed() {
+                self.toggle_autocomplete();
+            }
+            ui.separator();
+            let before = self.setup.clone();
+            self.memory_choices(ui);
+            self.apply_choices(&before);
+        });
+        // O que o servidor está fazendo, só enquanto há o que dizer.
+        if on
+            && self.setup.full_autocomplete
+            && active == Some(lang)
+            && let Some(status) = self.ac.status(&self.sdk_root, lang)
+        {
+            ui.label(RichText::new(status).small().color(MUTED));
+        }
     }
 
     pub(super) fn bottom_panel(&mut self, ui: &mut egui::Ui, problems: &[(PathBuf, Problem)]) {

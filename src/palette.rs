@@ -20,8 +20,10 @@ pub struct Palette {
 enum Act {
     NewProject,
     OpenFolder,
+    OpenFile,
     Home,
     Components,
+    Autocomplete,
     Terminal,
     Build,
     Run,
@@ -80,10 +82,13 @@ impl App {
         let mut all = vec![
             entry(Icon::Folder, "Novo projeto", "comando", Act::NewProject),
             entry(Icon::Files, "Abrir projeto", "comando", Act::OpenFolder),
+            entry(Icon::Files, "Abrir arquivo", "comando", Act::OpenFile),
             entry(Icon::Home, "Início", "comando", Act::Home),
             entry(Icon::Components, "Componentes", "comando", Act::Components),
             entry(Icon::Terminal, "Terminal", "comando", Act::Terminal),
         ];
+        let toggle = if self.setup.suggesting() { "Desligar autocomplete" } else { "Ligar autocomplete" };
+        all.push(entry(Icon::Components, toggle, "comando", Act::Autocomplete));
         if self.can_build().is_ok() {
             all.push(entry(Icon::Hammer, "Compilar", "comando", Act::Build));
         }
@@ -157,15 +162,17 @@ impl App {
         match act {
             Act::NewProject => self.ask_new_project(),
             Act::OpenFolder => self.ask_folder(),
+            Act::OpenFile => self.ask_file(),
             Act::Home => self.go_home(),
             Act::Components => self.show_setup = true,
+            Act::Autocomplete => self.toggle_autocomplete(),
             Act::Terminal => {
                 self.show_home = false;
                 self.show_setup = false;
                 self.open_panel(Bottom::Terminal);
             }
             Act::Build => self.compile(ctx),
-            Act::Run => self.run_app(ctx),
+            Act::Run => self.play(ctx),
             Act::Project(path) => self.open_project(&path),
             Act::File(path) => self.open_file(&path),
         }

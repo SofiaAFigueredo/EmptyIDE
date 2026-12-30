@@ -140,15 +140,3 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool, color: Co
     draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, color);
     response.on_hover_text(tip).on_disabled_hover_text(tip)
 }
-
-/// A marca do app: um "F" inclinado, do azul ao violeta.
-pub fn logo(p: &Painter, rect: Rect) {
-    let s = rect.width() / 24.0;
-    let at = |x: f32, y: f32| rect.min + vec2(x, y) * s;
-    let fill = |points: &[(f32, f32)], color: Color32| {
-        p.add(Shape::convex_polygon(points.iter().map(|&(x, y)| at(x, y)).collect(), color, Stroke::NONE));
-    };
-    fill(&[(9.0, 3.0), (23.0, 3.0), (19.0, 9.0), (5.0, 9.0)], Color32::from_rgb(0x2f, 0x7b, 0xff));
-    fill(&[(5.0, 11.0), (17.0, 11.0), (13.5, 16.5), (5.0, 16.5)], Color32::from_rgb(0x5b, 0x55, 0xf5));
-    fill(&[(5.0, 16.5), (10.0, 16.5), (5.0, 22.0)], Color32::from_rgb(0x7a, 0x45, 0xf0));
-}

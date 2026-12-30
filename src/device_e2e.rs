@@ -82,12 +82,12 @@ fn simulates_an_app_in_action() {
     let bt = tools.path.split(';').nth(1).unwrap().to_owned();
     let spec = crate::project::NewProject { name: "Teste App", package: "com.exemplo.sim", compile_sdk: api, build_tools: &bt, sdk_root: &root, java: false };
     crate::project::create(&dir, &spec).unwrap();
-    let apk = crate::project::build(&root, &dir, "assembleDebug", true, &mut |_| {}).expect("build").expect("sem APK");
+    let apk = crate::project::build(&root, &dir, "assembleDebug", true, 2, &mut |_| {}).expect("build").expect("sem APK");
 
     let name = format!("probe_sim_{}", avd::default_name(img));
     avd::create(&root, &name, img).unwrap();
     let port = 5588;
-    let mut emu = avd::launch(&root, &name, &avd::Launch::new(true, port)).unwrap();
+    let mut emu = avd::launch(&root, &name, &avd::Launch { cores: Some(2), gpu: avd::headless_gpu(&root).into(), ..avd::Launch::new(true, port) }).unwrap();
     let result = (|| -> Result<(), String> {
         avd::wait_boot(&root, &mut emu, port, Duration::from_secs(300))?;
         avd::run_apk(&root, &avd::serial(port), &apk, "com.exemplo.sim", &mut |l| println!("run> {l}"))?;

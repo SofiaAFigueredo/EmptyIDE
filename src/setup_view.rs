@@ -101,7 +101,33 @@ impl App {
         });
     }
 
-    fn apply_choices(&mut self, before: &Setup) {
+    /// Liga ou desliga as sugestões. Ligar quando o autocomplete nem foi escolhido também o marca para
+    /// instalar.
+    pub(super) fn toggle_autocomplete(&mut self) {
+        let before = self.setup.clone();
+        let on = !self.setup.suggesting();
+        self.setup.suggest = on;
+        self.setup.autocomplete |= on;
+        self.apply_choices(&before);
+    }
+
+    pub(super) fn memory_choices(&mut self, ui: &mut egui::Ui) {
+        ui.radio_value(&mut self.setup.full_autocomplete, false, "Leve: em Rust, quase sem memória");
+        ui.radio_value(&mut self.setup.full_autocomplete, true, "Completo: com erros enquanto digita, em Java");
+        if !self.setup.full_autocomplete {
+            note(ui, "Sugere nomes do projeto, classes do Android e métodos. Os erros aparecem ao compilar.");
+            return;
+        }
+        ui.label("Memória máxima do autocomplete");
+        ui.horizontal_wrapped(|ui| {
+            for (mb, label) in components::LSP_MEMORY {
+                ui.radio_value(&mut self.setup.lsp_memory, mb, label);
+            }
+        });
+        note(ui, "Vale para cada servidor, e o processo passa um pouco disso. Se as sugestões pararem, aumente.");
+    }
+
+    pub(super) fn apply_choices(&mut self, before: &Setup) {
         if self.setup != *before {
             self.setup_changed(before);
         }
@@ -115,8 +141,13 @@ impl App {
             });
             ui.checkbox(&mut self.setup.build, "Compilar neste computador")
                 .on_hover_text("JDK, Gradle, plataforma do Android e build-tools");
-            ui.checkbox(&mut self.setup.autocomplete, "Autocomplete e erros enquanto digita");
-            note(ui, "Usa um servidor de linguagem em segundo plano, que pode ocupar até 1 GB de memória.");
+            if ui.checkbox(&mut self.setup.autocomplete, "Autocomplete").changed() {
+                self.setup.suggest = true;
+            }
+            note(ui, "Dá para desligar e trocar de modo na barra de baixo.");
+            if self.setup.autocomplete {
+                self.memory_choices(ui);
+            }
         });
         theme::card(ui, "Onde você vai testar", |ui| {
             ui.checkbox(&mut self.setup.phone, "No meu celular, por cabo USB");
@@ -137,8 +168,19 @@ impl App {
             ui.checkbox(&mut self.setup.economy, "Modo econômico: menos calor e memória");
             note(
                 ui,
-                "Compila com 2 trabalhadores em prioridade baixa, encerra o Gradle parado há 2 minutos e limita o emulador a 2 núcleos. Compilar fica mais lento. Não é um limite de temperatura.",
+                "Compila com 2 trabalhadores em prioridade baixa e limita o emulador a 2 núcleos. Compilar fica mais lento. Não é um limite de temperatura.",
             );
+            ui.add_space(8.0);
+            ui.checkbox(&mut self.setup.light_build, "Compilação leve, sem Gradle");
+            note(ui, "Vale para projetos simples, sem bibliotecas externas; os outros continuam no Gradle. Em Kotlin usa o compilador que vem com o autocomplete.");
+            ui.add_space(8.0);
+            ui.label("Fechar o Gradle");
+            ui.horizontal_wrapped(|ui| {
+                for (minutes, label) in components::GRADLE_IDLE {
+                    ui.radio_value(&mut self.setup.gradle_idle, minutes, label);
+                }
+            });
+            note(ui, "Aberto, ele ocupa mais de 1 GB e a próxima compilação começa mais rápido. Fechar não apaga nada.");
         });
     }
 
@@ -347,7 +389,7 @@ impl App {
         if [highlight::Lang::Java, highlight::Lang::Kotlin].into_iter().any(|l| self.ac.client(l).is_some()) {
             self.release_guard();
         }
-        self.ac.shutdown();
+        self.ac.stop();
         for t in &mut self.tabs {
             t.lsp_version = 0;
         }
@@ -363,7 +405,10 @@ impl App {
         if let Some(guard) = &self.guard {
             guard.set_limit(self.setup.limit());
         }
-        // Mexer no limite de temperatura não reinicia o autocomplete.
+        if let Some(daemons) = &self.daemons {
+            daemons.set_minutes(self.setup.gradle_idle);
+        }
+        // Mexer no limite de temperatura ou no Gradle não reinicia o autocomplete.
         if !self.setup.same_tools(before) {
             self.stop_language_servers();
             self.confirm_remove = None;

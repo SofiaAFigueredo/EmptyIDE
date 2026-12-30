@@ -72,7 +72,7 @@ pub fn create(dir: &Path, p: &NewProject) -> Result<(), String> {
     write(&dir.join("build.gradle.kts"), &format!(
         "plugins {{\n    id(\"com.android.application\") version \"{AGP_VERSION}\" apply false\n}}\n"
     ))?;
-    write(&dir.join("gradle.properties"), "org.gradle.jvmargs=-Xmx1536m -Dfile.encoding=UTF-8\nandroid.useAndroidX=false\n")?;
+    write(&dir.join("gradle.properties"), "org.gradle.jvmargs=-Xmx1g -Dfile.encoding=UTF-8\nandroid.useAndroidX=false\n")?;
     write(&dir.join("local.properties"), &format!("sdk.dir={sdk_dir}\n"))?;
     write(&dir.join(".gitignore"), "/build\n/app/build\n/.gradle\nlocal.properties\n")?;
     write(&dir.join("app/build.gradle.kts"), &format!(
@@ -223,22 +223,46 @@ fn gradle_env(cmd: &mut Command, root: &Path) {
     }
 }
 
-/// Encerra os daemons do Gradle, que ficariam horas ocupando memória. Não espera terminar.
+/// Encerra os daemons do Gradle, que ficariam horas ocupando memória, inclusive os de outras versões
+/// (de projetos com o próprio wrapper). Não espera terminar.
 pub fn stop_daemons(root: &Path) {
-    let gradle = gradle_bin(root);
-    if gradle.exists() {
+    if cfg!(target_os = "linux") {
+        crate::daemons::stop_all(root);
+        return;
+    }
+    // O `--stop` só alcança a própria versão: um para o Gradle do app e um para cada wrapper baixado.
+    let script = if cfg!(windows) { "gradle.bat" } else { "gradle" };
+    let dirs = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
+    let wrappers = dirs(root.join("gradle-home").join("wrapper").join("dists"))
+        .flat_map(dirs)
+        .flat_map(dirs)
+        .map(|dist| dist.join("bin").join(script));
+    for gradle in std::iter::once(gradle_bin(root)).chain(wrappers).filter(|g| g.is_file()) {
         let mut cmd = Command::new(gradle);
         gradle_env(&mut cmd, root);
         let _ = cmd.arg("--stop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     }
 }
 
-/// Opções do modo econômico: dois trabalhadores e daemon que morre depois de 2 minutos parado.
-pub const ECONOMY_ARGS: &[&str] = &["--max-workers=2", "-Dorg.gradle.daemon.idletimeout=120000"];
+/// Opções do modo econômico: dois trabalhadores, e o Kotlin compilando dentro do próprio Gradle em vez de
+/// abrir um segundo processo Java (medido: uns 400 MB a menos).
+pub const ECONOMY_ARGS: &[&str] = &["--max-workers=2", "-Pkotlin.compiler.execution.strategy=in-process"];
+
+/// No modo econômico, junta o coletor de lixo simples às opções de Java que o projeto já pede no
+/// `gradle.properties` (medido: uns 400 MB a menos). O limite de memória continua o do projeto. `None` se
+/// ele não pede nada, se já escolheu um coletor ou se o valor usa `\`.
+fn lean_jvm_args(properties: &str) -> Option<String> {
+    let value = properties
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("org.gradle.jvmargs")?.trim_start().strip_prefix(['=', ':']).map(str::trim))
+        .last()?;
+    let chosen = value.contains("-XX:+Use") && value.contains("GC");
+    (!value.is_empty() && !value.contains('\\') && !chosen).then(|| format!("-Dorg.gradle.jvmargs={value} -XX:+UseSerialGC"))
+}
 
 /// Roda `gradle <task>` com JDK, SDK e cache do Gradle do app, sem tocar no ambiente do usuário.
 /// Cada linha de saída vai para `on_line`. Devolve o APK gerado, se houver.
-pub fn build(root: &Path, project: &Path, task: &str, economy: bool, on_line: &mut dyn FnMut(&str)) -> Result<Option<PathBuf>, String> {
+pub fn build(root: &Path, project: &Path, task: &str, economy: bool, idle_minutes: u32, on_line: &mut dyn FnMut(&str)) -> Result<Option<PathBuf>, String> {
     let (jdk, gradle) = (jdk_home(root), gradle_bin(root));
     if !gradle.exists() || !jdk.exists() {
         return Err("JDK ou Gradle não instalados: marque \"Compilar\" em Componentes".into());
@@ -255,6 +279,8 @@ pub fn build(root: &Path, project: &Path, task: &str, economy: bool, on_line: &m
     cmd.current_dir(project)
         .args([task, "--console=plain"])
         .args(if economy { ECONOMY_ARGS } else { &[] })
+        .args(economy.then(|| fs::read_to_string(project.join("gradle.properties")).ok()).flatten().and_then(|p| lean_jvm_args(&p)))
+        .args((idle_minutes > 0).then(|| format!("-Dorg.gradle.daemon.idletimeout={}", u64::from(idle_minutes) * 60_000)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -384,6 +410,15 @@ mod tests {
         assert!(create(&tmp("p3"), &empty).is_err());
     }
 
+    #[test]
+    fn economy_adds_the_simple_collector_without_changing_the_memory_limit() {
+        let got = lean_jvm_args("a=1\norg.gradle.jvmargs = -Xmx2g -Dfile.encoding=UTF-8\n");
+        assert_eq!(got.as_deref(), Some("-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8 -XX:+UseSerialGC"));
+        for kept in ["", "# org.gradle.jvmargs=-Xmx1g", "org.gradle.jvmargs=-XX:+UseG1GC", "org.gradle.jvmargs=-Da\\=b"] {
+            assert_eq!(lean_jvm_args(kept), None, "{kept}");
+        }
+    }
+
     /// Gera o projeto de exemplo numa pasta temporária, com as versões de `needed` (plataforma e build-tools).
     fn sample_project(root: &Path, needed: &[&crate::catalog::Package], tag: &str) -> PathBuf {
         let api = crate::catalog::platform_api(&needed[0].path).expect("API da plataforma");
@@ -423,7 +458,7 @@ mod tests {
         }
         let dir = sample_project(&root, &needed, "emptyide-build");
         let mut lines = 0;
-        let apk = build(&root, &dir, "assembleDebug", true, &mut |l| {
+        let apk = build(&root, &dir, "assembleDebug", true, 2, &mut |l| {
             lines += 1;
             println!("gradle> {l}");
         })
@@ -453,7 +488,7 @@ mod tests {
         let img = cat.packages.iter().find(|p| p.path == image).expect("imagem fora do catálogo");
         let needed = [cat.latest(Kind::Platform).unwrap(), cat.latest(Kind::BuildTools).unwrap()];
         let dir = sample_project(&root, &needed, "emptyide-run");
-        let apk = build(&root, &dir, "assembleDebug", true, &mut |_| {}).expect("build").expect("sem APK");
+        let apk = build(&root, &dir, "assembleDebug", true, 2, &mut |_| {}).expect("build").expect("sem APK");
         let package = application_id(&dir).expect("applicationId");
 
         let name = format!("probe_run_{}", avd::default_name(img));
@@ -498,7 +533,7 @@ mod tests {
         let bad_line = src.lines().position(|l| l.contains("naoExiste")).unwrap() as u32 + 1;
 
         let mut found = Vec::new();
-        let r = build(&root, &dir, "assembleDebug", true, &mut |l| {
+        let r = build(&root, &dir, "assembleDebug", true, 2, &mut |l| {
             if let Some(d) = crate::diagnostics::parse_line(l) {
                 println!("diagnostico> {d:?}");
                 found.push(d);

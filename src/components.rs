@@ -23,6 +23,16 @@ pub struct Setup {
     /// Testar no emulador (emulador, adb e uma imagem de sistema).
     pub emulator: bool,
     pub autocomplete: bool,
+    /// Liga e desliga as sugestões sem tirar o servidor de linguagem do que está instalado.
+    pub suggest: bool,
+    /// Autocomplete completo (servidor de linguagem em Java) no lugar do leve.
+    pub full_autocomplete: bool,
+    /// Memória máxima (MB) de cada servidor de linguagem.
+    pub lsp_memory: u32,
+    /// Compilar sem Gradle os projetos simples.
+    pub light_build: bool,
+    /// Minutos que o Gradle pode ficar parado antes de ser fechado; 0 deixa aberto.
+    pub gradle_idle: u32,
     /// Código C/C++ no app (NDK e CMake).
     pub native: bool,
     /// Código-fonte do Android, para consulta.
@@ -45,6 +55,11 @@ impl Default for Setup {
             phone: true,
             emulator: false,
             autocomplete: true,
+            suggest: true,
+            full_autocomplete: false,
+            lsp_memory: 1024,
+            gradle_idle: 2,
+            light_build: true,
             native: false,
             sources: false,
             cmdline: false,
@@ -54,6 +69,12 @@ impl Default for Setup {
         }
     }
 }
+
+/// Limites de memória oferecidos para o autocomplete, em MB.
+pub const LSP_MEMORY: [(u32, &str); 5] = [(512, "512 MB"), (1024, "1 GB"), (1536, "1,5 GB"), (2048, "2 GB"), (4096, "4 GB")];
+
+/// Quando fechar o Gradle parado, em minutos.
+pub const GRADLE_IDLE: [(u32, &str); 4] = [(2, "Parado há 2 min"), (10, "Parado há 10 min"), (30, "Parado há 30 min"), (0, "Deixar aberto")];
 
 fn file(root: &Path) -> PathBuf {
     root.join("setup.txt")
@@ -65,9 +86,14 @@ impl Setup {
         self.temp_guard.then_some(self.temp_limit)
     }
 
+    /// As sugestões devem aparecer agora.
+    pub fn suggesting(&self) -> bool {
+        self.autocomplete && self.suggest
+    }
+
     /// `true` se as escolhas que mudam pacotes ou servidores são as mesmas de `other`.
     pub fn same_tools(&self, other: &Setup) -> bool {
-        Setup { temp_guard: other.temp_guard, temp_limit: other.temp_limit, ..self.clone() } == *other
+        Setup { temp_guard: other.temp_guard, temp_limit: other.temp_limit, gradle_idle: other.gradle_idle, light_build: other.light_build, ..self.clone() } == *other
     }
 
     /// Os tipos de pacote que as escolhas pedem, sem repetição (a imagem do emulador é à parte).
@@ -98,8 +124,8 @@ impl Setup {
             Language::Java => "java",
         };
         format!(
-            "language={language}\nbuild={}\nphone={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\neconomy={}\ntemp_guard={}\ntemp_limit={}\n",
-            self.build, self.phone, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline, self.economy, self.temp_guard, self.temp_limit
+            "language={language}\nbuild={}\nphone={}\nemulator={}\nautocomplete={}\nnative={}\nsources={}\ncmdline={}\neconomy={}\ntemp_guard={}\ntemp_limit={}\nsuggest={}\nlsp_memory={}\ngradle_idle={}\nlight_build={}\nfull_autocomplete={}\n",
+            self.build, self.phone, self.emulator, self.autocomplete, self.native, self.sources, self.cmdline, self.economy, self.temp_guard, self.temp_limit, self.suggest, self.lsp_memory, self.gradle_idle, self.light_build, self.full_autocomplete
         )
     }
 
@@ -118,6 +144,15 @@ impl Setup {
                 "cmdline" => s.cmdline = on,
                 "economy" => s.economy = on,
                 "temp_guard" => s.temp_guard = on,
+                "suggest" => s.suggest = on,
+                "light_build" => s.light_build = on,
+                "full_autocomplete" => s.full_autocomplete = on,
+                "lsp_memory" => {
+                    if let Ok(mb) = value.trim().parse::<u32>() {
+                        s.lsp_memory = mb.clamp(LSP_MEMORY[0].0, LSP_MEMORY[LSP_MEMORY.len() - 1].0);
+                    }
+                }
+                "gradle_idle" => s.gradle_idle = value.trim().parse().unwrap_or(s.gradle_idle),
                 "temp_limit" => {
                     if let Ok(limit) = value.trim().parse::<u32>() {
                         s.temp_limit = limit.clamp(thermal::MIN_LIMIT, thermal::MAX_LIMIT);
@@ -196,6 +231,18 @@ mod tests {
         let mut s = Setup { build: false, phone: false, autocomplete: false, ..Setup::default() };
         f(&mut s);
         s.kinds()
+    }
+
+    #[test]
+    fn autocomplete_and_gradle_options_survive_a_restart() {
+        let mine = Setup { suggest: false, lsp_memory: 2048, gradle_idle: 0, light_build: false, full_autocomplete: true, ..Setup::default() };
+        assert_eq!(Setup::from_text(&mine.to_text()), mine);
+        assert!(!mine.suggesting());
+        // Desligar não tira o servidor do que está instalado.
+        assert_eq!(mine.kinds(), Setup::default().kinds());
+        // Arquivo de uma versão anterior, sem essas chaves, e um limite fora da faixa.
+        assert_eq!(Setup::from_text("autocomplete=true\n"), Setup::default());
+        assert_eq!(Setup::from_text("lsp_memory=1\n").lsp_memory, 512);
     }
 
     #[test]

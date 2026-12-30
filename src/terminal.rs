@@ -355,6 +355,7 @@ fn spawn_shell(root: &Path, cwd: &Path, line: &str) -> std::io::Result<Child> {
     for (k, v) in tool_env(root) {
         cmd.env(k, v);
     }
+    crate::gpu::restore(&mut cmd);
     cmd.spawn()
 }
 

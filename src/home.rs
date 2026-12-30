@@ -2,8 +2,9 @@
 
 use super::{App, Bottom};
 use crate::icons::{self, Icon};
+use crate::brand::{self, Pose};
 use crate::recent;
-use crate::theme::{self, ACCENT, BORDER, CARD, HOVER, MUTED, STRONG, SUCCESS, TEXT};
+use crate::theme::{self, ACCENT, BORDER, CARD, HOVER, MUTED, STRONG, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Stroke, pos2, vec2};
 use std::path::{Path, PathBuf};
 
@@ -73,8 +74,7 @@ impl App {
                 ui.label(RichText::new("Crie, compile e teste apps Android gastando pouco do seu computador.").size(16.0).color(MUTED));
             });
             if wide {
-                let (rect, _) = ui.allocate_exact_size(vec2(280.0, 170.0), egui::Sense::hover());
-                illustration(ui.painter(), rect);
+                brand::pilot(ui, Pose::Coding, 300.0);
             }
         });
     }
@@ -123,6 +123,8 @@ impl App {
     fn components_banner(&mut self, ui: &mut egui::Ui) {
         let (title, detail) = if self.catalog_rx.is_some() {
             ("Lendo o catálogo do Google…".to_owned(), "Em instantes dá para ver o que falta instalar.")
+        } else if !self.catalog_asked && self.catalog.packages.is_empty() {
+            (self.setup_summary(), "Abra Componentes para ver o que falta instalar.")
         } else if self.catalog.packages.is_empty() {
             ("Sem o catálogo do Google".to_owned(), "Verifique a conexão e reabra o app.")
         } else if self.plan().is_empty() {
@@ -238,39 +240,4 @@ fn shortcut(ui: &mut egui::Ui, icon: Icon, title: &str, detail: &str) -> bool {
     p.text(rect.left_center() + vec2(70.0, 11.0), Align2::LEFT_CENTER, detail, FontId::proportional(12.5), MUTED);
     icons::draw(p, Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), vec2(14.0, 14.0)), Icon::Chevron, TEXT);
     resp.clicked()
-}
-
-/// Uma janela de código e um notebook, desenhados em formas simples.
-fn illustration(p: &egui::Painter, rect: Rect) {
-    let at = |x: f32, y: f32| rect.min + vec2(x, y);
-    let area = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(at(x, y), vec2(w, h));
-    let fill = |r: Rect, radius: f32, color: Color32| {
-        p.rect_filled(r, radius, color);
-    };
-    // Brilho de fundo.
-    for (r, alpha) in [(84.0, 10), (66.0, 12), (46.0, 16)] {
-        p.circle_filled(at(150.0, 90.0), r, Color32::from_rgba_unmultiplied(0x4d, 0x7d, 0xff, alpha));
-    }
-    // Janela de código.
-    p.rect(area(6.0, 14.0, 150.0, 108.0), 10.0, Color32::from_rgb(0x26, 0x2d, 0x52), Stroke::new(1.0, Color32::from_rgb(0x3d, 0x49, 0x80)), egui::StrokeKind::Inside);
-    for i in 0..3 {
-        p.circle_filled(at(18.0 + i as f32 * 10.0, 26.0), 2.8, MUTED);
-    }
-    for (i, (x, w, color)) in [(18.0, 72.0, Color32::from_rgb(0x8b, 0x6c, 0xf0)), (24.0, 46.0, ACCENT), (24.0, 84.0, SUCCESS), (30.0, 52.0, Color32::from_rgb(0x8b, 0x6c, 0xf0)), (18.0, 30.0, ACCENT)]
-        .into_iter()
-        .enumerate()
-    {
-        fill(area(x, 42.0 + i as f32 * 15.0, w, 6.0), 3.0, color);
-    }
-    // Notebook.
-    p.rect(area(150.0, 74.0, 112.0, 74.0), 8.0, Color32::from_rgb(0x2a, 0x2f, 0x48), Stroke::new(1.0, Color32::from_rgb(0x4a, 0x52, 0x7c)), egui::StrokeKind::Inside);
-    p.text(at(206.0, 111.0), Align2::CENTER_CENTER, "</>", theme::bold(22.0), Color32::from_rgb(0xa9, 0xbc, 0xff));
-    fill(area(130.0, 148.0, 150.0, 7.0), 3.5, Color32::from_rgb(0x4a, 0x52, 0x7c));
-    // Brilhos.
-    for (x, y, r) in [(176.0, 18.0, 8.0), (266.0, 52.0, 6.0), (38.0, 146.0, 5.0)] {
-        let c = at(x, y);
-        let stroke = Stroke::new(1.6, Color32::from_rgb(0xa9, 0x8c, 0xff));
-        p.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], stroke);
-        p.line_segment([c - vec2(0.0, r), c + vec2(0.0, r)], stroke);
-    }
 }

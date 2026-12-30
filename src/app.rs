@@ -4,13 +4,19 @@
 use crate::autocomplete::{self, Manager as AutoComplete, Popup};
 use crate::avd;
 use crate::diagnostics;
+use crate::dialog::{self, Pick};
 use crate::catalog::{self, Catalog, Kind, Package};
 use crate::components::{Language, Setup};
+use crate::daemons;
+use crate::lightbuild;
 use crate::highlight;
 use crate::icons::{self, Icon};
 use crate::logcat::LogcatView;
+use crate::brand;
 use crate::terminal::Terminal;
 use crate::lsp;
+use crate::preview;
+use crate::quick;
 use crate::problems::{self, Problem};
 use crate::project;
 use crate::recent;
@@ -38,6 +44,8 @@ mod shell;
 mod home;
 #[path = "palette.rs"]
 mod palette;
+#[path = "tree.rs"]
+mod tree;
 
 const MAX_OPEN_BYTES: u64 = 2 * 1024 * 1024;
 /// Acima disso o realce é desligado, porque o texto é re-analisado a cada quadro.
@@ -168,10 +176,24 @@ pub struct App {
     /// Este app subiu o servidor adb ou o daemon do Gradle: encerrar ao sair.
     used_adb: bool,
     used_gradle: bool,
+    /// Fecha o Gradle parado. `None` nos testes, para não mexer em processos.
+    daemons: Option<daemons::Watcher>,
+    /// Há uma compilação rodando: o Gradle não está parado.
+    building: Arc<AtomicBool>,
     /// Pausa o que o app roda quando esquenta. `None` nos testes, para não mexer em processos.
     guard: Option<thermal::Guard>,
     was_paused: bool,
     focus_folder: bool,
+    /// A janela do sistema aberta para escolher uma pasta ou um arquivo.
+    picking: Option<(Pick, Receiver<dialog::Picked>)>,
+    /// Sem janela do sistema, o Explorador mostra o campo para digitar o caminho.
+    type_path: bool,
+    /// Pasta do código do projeto: já aparece expandida na árvore.
+    code_dir: PathBuf,
+    /// Arquivo que a árvore precisa mostrar, e por quantos quadros ainda insistir.
+    reveal: Option<(PathBuf, u8)>,
+    /// Mostrar `.gradle`, `.idea`, `build` e afins na árvore.
+    show_generated: bool,
     queue: VecDeque<Package>,
     job: Option<Job>,
     pending_license: Option<Vec<Package>>,
@@ -182,6 +204,13 @@ pub struct App {
     avds: Vec<String>,
     running: Vec<(String, u16, std::process::Child)>,
     ac: AutoComplete,
+    /// Prévia do layout XML aberto, à direita.
+    preview: preview::Preview,
+    show_preview: bool,
+    /// O autocomplete leve, sem servidor.
+    quick: quick::Quick,
+    /// O catálogo do Google já foi pedido.
+    catalog_asked: bool,
     /// A tela do dispositivo ao vivo, no painel da direita.
     sim: SimulatorView,
     find: Find,
@@ -213,6 +242,8 @@ pub struct App {
     last_build: Option<(bool, Duration)>,
     run_rx: Option<Receiver<RunMsg>>,
     last_apk: Option<PathBuf>,
+    /// O projeto a instalar e abrir quando a compilação em andamento terminar (botão Executar).
+    run_after: Option<PathBuf>,
     log: Vec<String>,
 }
 
@@ -221,6 +252,7 @@ impl App {
         // `emptyide [pasta] [arquivo]` abre o projeto direto no Explorador.
         let mut app = Self::build(&cc.egui_ctx, std::env::args().skip(1).collect());
         app.start_guard(&cc.egui_ctx);
+        app.daemons = Some(daemons::Watcher::start(&app.sdk_root, app.setup.gradle_idle, app.building.clone()));
         // Só o app de verdade grava os recentes: os testes abrem pastas temporárias.
         if !app.show_home {
             let folder = app.folder.clone();
@@ -256,13 +288,6 @@ impl App {
     /// Monta o app a partir de um contexto do egui (sem janela), para os testes poderem criá-lo.
     fn build(ctx: &egui::Context, args: Vec<String>) -> Self {
         theme::apply(ctx);
-        let ctx = ctx.clone();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let result = catalog::fetch_all();
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
         let sdk_root = sdk::default_root();
         let folder = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let avds = avd::list(&sdk_root);
@@ -285,19 +310,30 @@ impl App {
             device: None,
             used_adb: false,
             used_gradle: false,
+            daemons: None,
+            building: Arc::default(),
             guard: None,
             was_paused: false,
             focus_folder: false,
+            picking: None,
+            type_path: false,
+            code_dir: tree::code_dir(&folder),
+            reveal: None,
+            show_generated: false,
             installed,
             accepted: sdk::accepted_licenses(&sdk_root),
             sdk_root,
             catalog: Catalog::default(),
-            catalog_rx: Some(rx),
+            catalog_rx: None,
             selected_image: None,
             queue: VecDeque::new(),
             job: None,
             pending_license: None,
             ac: AutoComplete::default(),
+            preview: preview::Preview::default(),
+            show_preview: true,
+            quick: quick::Quick::default(),
+            catalog_asked: false,
             sim: SimulatorView::default(),
             find: Find::default(),
             search: SearchState::default(),
@@ -326,7 +362,8 @@ impl App {
             last_build: None,
             run_rx: None,
             last_apk: None,
-            log: vec!["Lendo o catálogo oficial do Google…".into()],
+            run_after: None,
+            log: Vec::new(),
         };
         if let Some(file) = args.get(1) {
             app.open_file(Path::new(file));
@@ -386,6 +423,8 @@ impl App {
             self.build_rx = None;
             self.last_build = Some((r.is_ok(), self.build_started.elapsed()));
             self.disk.invalidate();
+            // Só abre se a compilação deu certo e o projeto aberto ainda é o mesmo.
+            let run = self.run_after.take().is_some_and(|p| p == self.folder) && matches!(r, Ok(Some(_)));
             match r {
                 Ok(Some(apk)) => {
                     self.log.push(format!("APK pronto: {}", apk.display()));
@@ -393,6 +432,9 @@ impl App {
                 }
                 Ok(None) => self.log.push("Build concluído, mas não achei o APK.".into()),
                 Err(e) => self.log.push(format!("Erro no build: {e}")),
+            }
+            if run {
+                self.run_app(ctx);
             }
         }
         let mut run_done = None;
@@ -413,7 +455,22 @@ impl App {
         if self.log.len() > 5000 {
             self.log.drain(..self.log.len() - 5000);
         }
-        self.running.retain_mut(|(_, _, c)| c.try_wait().map(|s| s.is_none()).unwrap_or(false));
+        let mut crashed = Vec::new();
+        self.running.retain_mut(|(name, _, c)| match c.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                if !status.success() {
+                    crashed.push(name.clone());
+                }
+                false
+            }
+            Err(_) => false,
+        });
+        for name in crashed {
+            if avd::gpu_failed(&self.sdk_root, &name) {
+                self.log.push(format!("{name} não abriu com a placa de vídeo. Inicie de novo: vai sem ela."));
+            }
+        }
         let mut finished = None;
         if let Some(job) = &mut self.job {
             while let Ok(ev) = job.rx.try_recv() {
@@ -471,6 +528,39 @@ impl App {
     fn plan(&self) -> Vec<Package> {
         let image = self.selected_image.as_deref().filter(|_| self.setup.emulator);
         self.catalog.plan(&self.setup.kinds(), image, &|p| self.installed.get(&p.path).is_some_and(|rev| *rev == p.revision_text()))
+    }
+
+    /// Com um layout XML aberto, o desenho da tela ao lado.
+    fn preview_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.show_preview || self.show_home || self.show_setup {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active).filter(|t| preview::is_layout(&t.path)) else { return };
+        egui::Panel::right("preview")
+            .default_size(320.0)
+            .size_range(240.0..=560.0)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(8.0))
+            .show(ui, |ui| {
+                theme::section(ui, "PRÉVIA DA TELA");
+                self.preview.ui(ui, &tab.path, &tab.text);
+            });
+    }
+
+    /// Baixa o catálogo do Google na primeira vez que Componentes ou Dispositivos aparece: quem só
+    /// programa não gasta rede nem memória com ele.
+    fn want_catalog(&mut self, ctx: &egui::Context) {
+        if self.catalog_asked || !(self.show_setup || self.view == View::Devices) || !self.catalog.packages.is_empty() {
+            return;
+        }
+        self.catalog_asked = true;
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(catalog::fetch_all());
+            ctx.request_repaint();
+        });
+        self.catalog_rx = Some(rx);
+        self.log.push("Lendo o catálogo oficial do Google…".into());
     }
 
     /// Atualiza a lista de celulares a cada poucos segundos, numa thread.
@@ -550,12 +640,31 @@ impl App {
                 self.tabs.push(Tab { path: path.to_owned(), text, dirty: false, goto: None, lsp_version: 0 });
                 self.active = self.tabs.len() - 1;
             }
-            Err(e) => self.log.push(format!("Não abri {}: {e}", path.display())),
+            Err(e) => {
+                let why = if e.kind() == std::io::ErrorKind::InvalidData {
+                    "não é um arquivo de texto (imagem ou outro binário)".to_owned()
+                } else {
+                    e.to_string()
+                };
+                self.log.push(format!("Não abri {}: {why}", path.display()));
+                // Sem isto o clique parece não fazer nada.
+                self.open_panel(Bottom::Output);
+            }
         }
     }
 
     fn save_active(&mut self) {
         if let Some(t) = self.tabs.get_mut(self.active) {
+            match std::fs::write(&t.path, &t.text) {
+                Ok(()) => t.dirty = false,
+                Err(e) => self.log.push(format!("Não salvei {}: {e}", t.path.display())),
+            }
+        }
+    }
+
+    /// Grava os arquivos abertos que mudaram, para compilar o que está na tela.
+    fn save_changed(&mut self) {
+        for t in self.tabs.iter_mut().filter(|t| t.dirty) {
             match std::fs::write(&t.path, &t.text) {
                 Ok(()) => t.dirty = false,
                 Err(e) => self.log.push(format!("Não salvei {}: {e}", t.path.display())),
@@ -588,18 +697,29 @@ impl App {
             });
         });
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.folder_input).hint_text("Pasta do projeto").desired_width(ui.available_width() - 48.0));
-            if self.focus_folder {
-                r.request_focus();
-                self.focus_folder = false;
+            if ui.button("Abrir projeto…").on_hover_text("Escolher a pasta na janela do sistema").clicked() {
+                self.ask_folder();
             }
-            if (ui.button("Ir").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
-                && Path::new(&self.folder_input).is_dir()
-            {
-                let folder = PathBuf::from(&self.folder_input);
-                self.open_project(&folder);
+            if ui.button("Abrir arquivo…").on_hover_text("Ctrl+O").clicked() {
+                self.ask_file();
             }
         });
+        if self.type_path {
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.folder_input).hint_text("Pasta do projeto").desired_width(ui.available_width() - 48.0));
+                if self.focus_folder {
+                    r.request_focus();
+                    self.focus_folder = false;
+                }
+                if (ui.button("Ir").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                    && Path::new(&self.folder_input).is_dir()
+                {
+                    let folder = PathBuf::from(&self.folder_input);
+                    self.open_project(&folder);
+                }
+            });
+        }
+        ui.checkbox(&mut self.show_generated, "Mostrar pastas geradas").on_hover_text(".gradle, .idea, .kotlin e build");
         if self.new_entry.is_some() {
             self.new_entry_form(ui);
         }
@@ -615,8 +735,23 @@ impl App {
                 select = Some(folder.clone());
             }
             let selected = if self.explorer_sel == folder { &open } else { &self.explorer_sel };
-            tree(ui, &folder, &mut to_open, selected, &mut select, &mut new_in);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().interact_size.y = 22.0;
+            let view = tree::TreeView {
+                selected,
+                code_dir: &self.code_dir,
+                reveal: self.reveal.as_ref().map(|(p, _)| p.as_path()),
+                show_generated: self.show_generated,
+            };
+            tree::show(ui, &folder, &view, &mut to_open, &mut select, &mut new_in);
         });
+        if let Some((_, frames)) = &mut self.reveal {
+            *frames -= 1;
+            if *frames == 0 {
+                self.reveal = None;
+            }
+            ui.ctx().request_repaint();
+        }
         if let Some(p) = select {
             self.explorer_sel = p;
         }
@@ -722,7 +857,8 @@ impl App {
         if let Some(name) = start {
             let port = 5554 + 2 * self.running.len() as u16;
             let cores = self.setup.economy.then_some(2);
-            match avd::launch(&self.sdk_root, &name, &avd::Launch { cores, ..avd::Launch::new(!self.separate_window, port) }) {
+            let gpu = avd::headless_gpu(&self.sdk_root).into();
+            match avd::launch(&self.sdk_root, &name, &avd::Launch { cores, gpu, ..avd::Launch::new(!self.separate_window, port) }) {
                 Ok(child) => {
                     self.log.push(format!("Iniciando {name} (console {port})."));
                     self.running.push((name, port, child));
@@ -783,24 +919,47 @@ impl App {
         if self.build_rx.is_some() {
             return;
         }
+        self.save_changed();
         let (tx, rx) = mpsc::channel();
         let (root, project, ctx) = (self.sdk_root.clone(), self.folder.clone(), ctx.clone());
-        let economy = self.setup.economy;
-        self.used_gradle = true;
+        let (economy, idle) = (self.setup.economy, self.setup.gradle_idle);
+        let light = self.setup.light_build.then(|| lightbuild::check(&self.sdk_root, &self.folder));
+        if let Some(Err(why)) = &light {
+            self.log.push(format!("Compilação leve não serve aqui: {why}. Usando o Gradle."));
+        }
+        let light = matches!(light, Some(Ok(_)));
+        self.used_gradle |= !light;
+        let building = self.building.clone();
+        building.store(true, Ordering::Relaxed);
         self.build_problems.clear();
         self.build_started = Instant::now();
         self.bottom_open = true;
         self.bottom = Bottom::Output;
-        self.log.push(format!("Compilando {}…", project.display()));
+        let how = if light { " sem Gradle" } else { "" };
+        self.log.push(format!("Compilando {}{how}…", project.display()));
         self.build_rx = Some(rx);
         std::thread::spawn(move || {
-            let r = project::build(&root, &project, "assembleDebug", economy, &mut |l| {
+            let mut send = |l: &str| {
                 let _ = tx.send(BuildMsg::Line(l.to_owned()));
                 ctx.request_repaint();
-            });
+            };
+            let r = if light {
+                lightbuild::build(&root, &project, economy, &mut send)
+            } else {
+                project::build(&root, &project, "assembleDebug", economy, idle, &mut send)
+            };
+            building.store(false, Ordering::Relaxed);
             let _ = tx.send(BuildMsg::Done(r));
             ctx.request_repaint();
         });
+    }
+
+    /// O botão Executar: compila e, dando certo, instala e abre.
+    fn play(&mut self, ctx: &egui::Context) {
+        if self.can_run().is_ok() {
+            self.run_after = Some(self.folder.clone());
+            self.compile(ctx);
+        }
     }
 
     /// Instala o APK compilado no aparelho escolhido e abre o app.
@@ -905,6 +1064,9 @@ impl App {
         use egui::{Key, Modifiers};
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
             self.open_palette();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
+            self.ask_file();
         }
         // As variantes com Shift primeiro: o egui deixa um Ctrl+Shift+F também casar com Ctrl+F.
         let (search_all, find, replace, prev, next) = ctx.input_mut(|i| {
@@ -1532,6 +1694,7 @@ impl App {
             let mut accept = None;
             let mut trigger = false;
             let mut explicit = false;
+            let mut accepted = false;
             if visible_len > 0
                 && let Some(p) = &mut self.popup
             {
@@ -1558,8 +1721,16 @@ impl App {
                 && let Some(p) = self.popup.take()
                 && let Some(item) = autocomplete::matching(&p.items, &prefix).get(n).copied().cloned()
             {
-                let (text, (from, to)) = autocomplete::apply(&t.text, self.cursor, start, &item);
+                let (mut text, (mut from, mut to)) = autocomplete::apply(&t.text, self.cursor, start, &item);
+                if !self.setup.full_autocomplete
+                    && item.kind == Some(quick::CLASS)
+                    && let Some(class) = &item.detail
+                {
+                    let added = quick::add_import(&mut text, class, path_lang);
+                    (from, to) = (from + added, to + added);
+                }
                 t.text = text;
+                accepted = true;
                 self.cursor = to;
                 let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
                 state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(to))));
@@ -1621,6 +1792,10 @@ impl App {
                             } else {
                                 self.popup = None;
                             }
+                        } else if !self.setup.full_autocomplete && !accepted && before.is_some_and(autocomplete::is_ident) {
+                            // O leve é instantâneo: abre sozinho no começo de uma palavra.
+                            let typed = self.cursor.saturating_sub(autocomplete::prefix_start(&t.text, self.cursor));
+                            trigger = (2..=3).contains(&typed);
                         }
                     }
                     // O cursor saiu da palavra (setas, clique): fecha.
@@ -1630,6 +1805,16 @@ impl App {
                         self.popup = None;
                     }
 
+                    if !self.setup.suggesting() {
+                        trigger = false;
+                    } else if trigger && !self.setup.full_autocomplete {
+                        trigger = false;
+                        let jar = servers::android_jar(&self.sdk_root);
+                        let items = self.quick.complete(jar, &self.folder, path_lang, &t.text, self.cursor);
+                        let origin = autocomplete::prefix_start(&t.text, self.cursor);
+                        let selected = 0;
+                        self.popup = (!items.is_empty()).then(|| Popup { items, incomplete: true, selected, origin });
+                    }
                     if trigger
                         && t.lsp_version > 0
                         && let Some(c) = self.ac.client(path_lang)
@@ -1671,7 +1856,14 @@ impl App {
                             if let Some(n) = clicked {
                                 let item = visible[n].clone();
                                 let start = autocomplete::prefix_start(&t.text, self.cursor);
-                                let (text, (from, to)) = autocomplete::apply(&t.text, self.cursor, start, &item);
+                                let (mut text, (mut from, mut to)) = autocomplete::apply(&t.text, self.cursor, start, &item);
+                                if !self.setup.full_autocomplete
+                                    && item.kind == Some(quick::CLASS)
+                                    && let Some(class) = &item.detail
+                                {
+                                    let added = quick::add_import(&mut text, class, path_lang);
+                                    (from, to) = (from + added, to + added);
+                                }
                                 t.text = text;
                                 self.cursor = to;
                                 self.set_cursor = Some((from, to));
@@ -1694,8 +1886,8 @@ impl App {
     /// O que aparece no editor sem nenhum arquivo aberto.
     fn empty_editor(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() / 2.0 - 60.0).max(16.0));
-            icons::show(ui, Icon::Files, 40.0, MUTED);
+            ui.add_space((ui.available_height() / 2.0 - 210.0).max(16.0));
+            brand::pilot(ui, brand::Pose::Thinking, 320.0);
             ui.add_space(8.0);
             ui.label(RichText::new("Escolha um arquivo no Explorador").color(MUTED));
             ui.label(RichText::new("Ctrl+S salva · Ctrl+F busca no arquivo · Ctrl+Shift+F busca no projeto").small().color(MUTED));
@@ -1707,13 +1899,80 @@ impl App {
         self.folder = path.to_owned();
         self.folder_input = path.display().to_string();
         self.explorer_sel = path.to_owned();
+        self.code_dir = tree::code_dir(path);
+        self.reveal = None;
         self.go_to(View::Explorer);
         self.remember(path);
     }
 
+    /// Onde a janela de escolha começa: ao lado do projeto aberto ou do último, para os outros projetos
+    /// ficarem à vista.
+    fn picker_start(&self, what: Pick) -> PathBuf {
+        let current = tree::is_project(&self.folder).then_some(&self.folder);
+        if what == Pick::File
+            && let Some(project) = current
+        {
+            return project.clone();
+        }
+        let studio = dirs::home_dir().map(|h| h.join("AndroidStudioProjects")).filter(|p| p.is_dir());
+        current
+            .or(self.recent.first().map(|r| &r.path))
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or(studio)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| self.folder.clone())
+    }
+
+    fn pick(&mut self, what: Pick) {
+        // Uma janela de cada vez.
+        if self.picking.is_none() {
+            self.picking = Some((what, dialog::pick(what, &self.picker_start(what))));
+        }
+    }
+
+    fn poll_picker(&mut self, ctx: &egui::Context) {
+        let Some((what, rx)) = &self.picking else { return };
+        let what = *what;
+        match rx.try_recv() {
+            Ok(picked) => {
+                self.picking = None;
+                self.picked(what, picked);
+            }
+            Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
+            Err(mpsc::TryRecvError::Disconnected) => self.picking = None,
+        }
+    }
+
+    /// O que a pessoa escolheu na janela do sistema.
+    fn picked(&mut self, what: Pick, picked: dialog::Picked) {
+        match (what, picked) {
+            (Pick::Folder, Ok(Some(path))) => self.open_project(&path),
+            (Pick::File, Ok(Some(path))) => {
+                // Um arquivo de outro projeto abre o projeto dele junto.
+                if !path.starts_with(&self.folder) || !tree::is_project(&self.folder) {
+                    if let Some(root) = path.ancestors().skip(1).find(|p| tree::is_project(p)) {
+                        self.open_project(root);
+                    }
+                }
+                self.go_to(View::Explorer);
+                self.open_file(&path);
+                self.explorer_sel = path.clone();
+                self.reveal = Some((path, 30));
+            }
+            (_, Ok(None)) => {}
+            (_, Err(e)) => {
+                self.log.push(format!("Não abri a janela de arquivos ({e}). Digite o caminho no Explorador."));
+                self.go_to(View::Explorer);
+                self.open_panel(Bottom::Output);
+                self.type_path = true;
+                self.focus_folder = true;
+            }
+        }
+    }
+
     /// Põe o projeto nos recentes (pastas que não são projetos Android não entram).
     fn remember(&mut self, path: &Path) {
-        if !["settings.gradle.kts", "settings.gradle"].iter().any(|f| path.join(f).exists()) {
+        if !tree::is_project(path) {
             return;
         }
         let Ok(path) = std::fs::canonicalize(path) else { return };
@@ -1743,10 +2002,11 @@ impl App {
             self.pending = None;
         }
         if let Some(t) = self.tabs.get(self.active)
-            && self.setup.autocomplete
+            && self.setup.suggesting()
+            && self.setup.full_autocomplete
         {
             let (root, ctx) = (self.sdk_root.clone(), ctx.clone());
-            self.ac.ensure(&root, highlight::lang_for(&t.path), move || ctx.request_repaint());
+            self.ac.ensure(&root, highlight::lang_for(&t.path), self.setup.lsp_memory, move || ctx.request_repaint());
         }
         self.ac.poll();
         for t in &mut self.tabs {
@@ -1843,44 +2103,6 @@ fn char_to_byte(text: &str, char_idx: usize) -> usize {
     text.char_indices().nth(char_idx).map_or(text.len(), |(b, _)| b)
 }
 
-fn tree(ui: &mut egui::Ui, dir: &Path, to_open: &mut Option<PathBuf>, selected: &Path, on_select: &mut Option<PathBuf>, on_new: &mut Option<(PathBuf, bool)>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| (!e.path().is_dir(), e.file_name().to_string_lossy().to_lowercase()));
-    for e in entries.into_iter().take(500) {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name == ".git" {
-            continue;
-        }
-        let path = e.path();
-        if path.is_dir() {
-            let label = if path == selected { RichText::new(name).color(ACCENT) } else { RichText::new(name) };
-            let r = egui::CollapsingHeader::new(label).id_salt(&path).show(ui, |ui| tree(ui, &path, to_open, selected, on_select, on_new));
-            if r.header_response.clicked() {
-                *on_select = Some(path.clone());
-            }
-            r.header_response.context_menu(|ui| {
-                if ui.button("Novo arquivo aqui").clicked() {
-                    *on_new = Some((path.clone(), false));
-                    ui.close();
-                }
-                if ui.button("Nova pasta aqui").clicked() {
-                    *on_new = Some((path.clone(), true));
-                    ui.close();
-                }
-            });
-        } else {
-            let (badge, color) = shell::file_badge(&path);
-            let mut job = egui::text::LayoutJob::default();
-            job.append(badge, 2.0, egui::TextFormat::simple(theme::bold(11.0), color));
-            job.append(&name, 7.0, egui::TextFormat::simple(egui::FontId::proportional(13.5), theme::TEXT));
-            if ui.selectable_label(path == selected, job).clicked() {
-                *to_open = Some(path);
-            }
-        }
-    }
-}
-
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Primeiro o vigia: descartá-lo continua tudo o que estiver pausado.
@@ -1890,7 +2112,8 @@ impl eframe::App for App {
         self.logcat.disconnect();
         self.sim.stop();
         // Nada fica ocupando memória depois de fechar (um emulador aberto continua, e precisa do adb).
-        if self.used_gradle && self.setup.economy {
+        // No Linux é só olhar o `/proc`; nos outros sistemas o `--stop` só vale a pena se compilamos.
+        if self.setup.gradle_idle > 0 && (cfg!(target_os = "linux") || self.used_gradle) {
             project::stop_daemons(&self.sdk_root);
         }
         if self.used_adb && self.running.is_empty() {
@@ -1908,8 +2131,10 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
+        self.want_catalog(ctx);
         self.poll(ctx);
         self.poll_phones(ctx);
+        self.poll_picker(ctx);
         self.sync_language_servers(ctx);
         self.handle_shortcuts(ctx);
         self.poll_search();
@@ -1951,6 +2176,7 @@ impl App {
         } else {
             self.sim.stop();
         }
+        self.preview_panel(ui);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.editor(ui));
         self.license_window(ctx);
         self.new_project_window(ctx);

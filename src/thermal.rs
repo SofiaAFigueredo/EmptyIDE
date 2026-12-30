@@ -49,11 +49,14 @@ pub fn should_pause(paused: bool, temp: u32, limit: u32, below_for: Duration) ->
 
 pub const HWMON: &str = "/sys/class/hwmon";
 
-/// A maior temperatura de CPU, em °C, entre os sensores do `hwmon`; `None` se não há sensor de CPU.
-/// Os sensores da placa (Dell, ThinkPad…) às vezes marcam bem mais que o do próprio processador.
+/// A temperatura do núcleo mais quente da CPU, em °C; `None` se não há sensor de CPU.
+///
+/// Os sensores da placa (Dell, ThinkPad…) e o do "pacote" podem ficar parados bem acima dos núcleos,
+/// mesmo com o computador ocioso, e aí o vigia pausava sem motivo. Eles só valem quando não há coisa
+/// melhor: primeiro os núcleos, depois o sensor do próprio processador e por último o da placa.
 pub fn read_temperature(hwmon: &Path) -> Option<u32> {
     let text = |p: PathBuf| fs::read_to_string(p).unwrap_or_default().trim().to_owned();
-    let mut max = None;
+    let (mut core, mut chip, mut board) = (None, None, None);
     for dir in fs::read_dir(hwmon).ok()?.flatten().map(|e| e.path()) {
         let driver = text(dir.join("name"));
         let cpu_driver = matches!(driver.as_str(), "coretemp" | "k10temp" | "zenpower" | "cpu_thermal");
@@ -61,17 +64,23 @@ pub fn read_temperature(hwmon: &Path) -> Option<u32> {
             let name = file.file_name().to_string_lossy().into_owned();
             let Some(sensor) = name.strip_suffix("_input").filter(|s| s.starts_with("temp")) else { continue };
             let label = text(dir.join(format!("{sensor}_label")));
-            if !(cpu_driver || label.starts_with("CPU") || label == "Tctl" || label == "Tdie") {
+            let slot = if cpu_driver && label.starts_with("Core ") {
+                &mut core
+            } else if cpu_driver {
+                &mut chip
+            } else if label.starts_with("CPU") || label == "Tctl" || label == "Tdie" {
+                &mut board
+            } else {
                 continue;
-            }
+            };
             if let Ok(milli) = text(file.path()).parse::<u32>()
                 && (1..150_000).contains(&milli)
             {
-                max = max.max(Some(milli / 1000));
+                *slot = (*slot).max(Some(milli / 1000));
             }
         }
     }
-    max
+    core.or(chip).or(board)
 }
 
 /// Os processos que o vigia pode pausar: os que descendem do app (`me`) e os que rodam de dentro do SDK
@@ -107,6 +116,22 @@ pub fn targets(me: u32, sdk: &Path) -> Vec<u32> {
             exe.file_name().is_none_or(|n| n != "adb" && n != "kill") && (exe.starts_with(&sdk) || descends(pid))
         })
         .collect()
+}
+
+/// Pede que o processo termine (SIGTERM). Fora do Linux não faz nada.
+pub fn terminate(pid: u32) {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        if let Ok(pid @ 2..) = i32::try_from(pid) {
+            // SAFETY: `kill` só recebe dois inteiros; um pid que já morreu devolve erro, ignorado.
+            unsafe { kill(pid, 15) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid;
 }
 
 #[cfg(target_os = "linux")]
@@ -279,13 +304,18 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_hottest_cpu_sensor_and_ignores_the_rest() {
+    fn reads_the_hottest_core_before_the_package_and_the_board() {
         let d = tmp("read");
-        sensor(&d, "hwmon0", "coretemp", "temp1", Some("Package id 0"), 64);
-        sensor(&d, "hwmon1", "dell_ddv", "temp1", Some("CPU"), 75);
         sensor(&d, "hwmon2", "nvme", "temp1", Some("Composite"), 90);
         sensor(&d, "hwmon3", "dell_ddv", "temp1", Some("Video"), 91);
-        assert_eq!(read_temperature(&d), Some(75));
+        assert_eq!(read_temperature(&d), None, "disco e vídeo não são a CPU");
+        sensor(&d, "hwmon1", "dell_ddv", "temp2", Some("CPU"), 75);
+        assert_eq!(read_temperature(&d), Some(75), "sem o sensor do processador, vale o da placa");
+        sensor(&d, "hwmon0", "coretemp", "temp1", Some("Package id 0"), 66);
+        assert_eq!(read_temperature(&d), Some(66));
+        sensor(&d, "hwmon0", "coretemp", "temp2", Some("Core 0"), 54);
+        sensor(&d, "hwmon0", "coretemp", "temp3", Some("Core 4"), 57);
+        assert_eq!(read_temperature(&d), Some(57));
         assert_eq!(read_temperature(&d.join("nao-existe")), None);
         let _ = fs::remove_dir_all(d);
     }

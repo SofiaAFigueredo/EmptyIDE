@@ -82,7 +82,7 @@ impl Manager {
     }
 
     /// Inicia o servidor da linguagem, se estiver instalado e ainda não iniciado.
-    pub fn ensure(&mut self, root: &Path, lang: Lang, repaint: impl Fn() + Send + 'static) {
+    pub fn ensure(&mut self, root: &Path, lang: Lang, memory_mb: u32, repaint: impl Fn() + Send + 'static) {
         let Some(project) = self.project.clone() else { return };
         let installed = servers::installed(root, lang);
         let Some(slot) = self.slot_mut(lang) else { return };
@@ -92,7 +92,7 @@ impl Manager {
         let (tx, rx) = mpsc::channel();
         let root = root.to_owned();
         std::thread::spawn(move || {
-            let _ = tx.send(servers::start(&root, lang, &project));
+            let _ = tx.send(servers::start(&root, lang, &project, memory_mb));
             repaint();
         });
         *slot = Slot::Starting(rx);
@@ -116,6 +116,17 @@ impl Manager {
             }
         }
         ready
+    }
+
+    /// Como [`Manager::shutdown`], sem fazer a janela esperar o servidor responder.
+    pub fn stop(&mut self) {
+        for lang in [Lang::Java, Lang::Kotlin] {
+            if let Some(slot) = self.slot_mut(lang)
+                && let Slot::Ready(c) = std::mem::replace(slot, Slot::Off)
+            {
+                std::thread::spawn(move || c.shutdown());
+            }
+        }
     }
 
     pub fn shutdown(&mut self) {
@@ -279,8 +290,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut m = Manager::default();
         m.set_project(&root);
-        m.ensure(&root, Lang::Java, || {});
-        m.ensure(&root, Lang::Kotlin, || {});
+        m.ensure(&root, Lang::Java, 1024, || {});
+        m.ensure(&root, Lang::Kotlin, 1024, || {});
         assert!(m.poll().is_empty());
         assert!(m.client(Lang::Java).is_none());
         assert!(m.status(&root, Lang::Java).unwrap().contains("sem autocomplete"));

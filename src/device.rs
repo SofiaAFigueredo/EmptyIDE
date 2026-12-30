@@ -58,6 +58,16 @@ pub fn read_frame<R: Read>(r: &mut R, header: usize) -> std::io::Result<Option<F
     Ok(Some(Frame { width, height, rgba }))
 }
 
+/// Quantos bytes de cabeçalho o `screencap` cru deste aparelho tem.
+fn probe_header(root: &Path, serial: &str) -> Result<usize, String> {
+    let probe = avd::adb_command(root).args(["-s", serial, "exec-out", "screencap"]).output().map_err(|e| e.to_string())?;
+    if !probe.status.success() || probe.stdout.len() < 12 {
+        return Err(format!("o screencap falhou: {}", String::from_utf8_lossy(&probe.stderr).trim()));
+    }
+    let (w, h) = (u32_at(&probe.stdout, 0), u32_at(&probe.stdout, 4));
+    header_len(probe.stdout.len(), w, h).ok_or_else(|| format!("quadro de {} bytes não bate com {w}x{h}", probe.stdout.len()))
+}
+
 /// A tela ao vivo: uma thread lê os quadros e guarda só o mais recente.
 pub struct Screen {
     latest: Arc<Mutex<Option<(u64, Arc<Frame>)>>>,
@@ -69,13 +79,17 @@ pub struct Screen {
 impl Screen {
     pub fn start(root: &Path, port: u16) -> Result<Screen, String> {
         let serial = avd::serial(port);
-        // Um quadro avulso para descobrir o tamanho do cabeçalho.
-        let probe = avd::adb_command(root).args(["-s", &serial, "exec-out", "screencap"]).output().map_err(|e| e.to_string())?;
-        if !probe.status.success() || probe.stdout.len() < 12 {
-            return Err(format!("o screencap falhou: {}", String::from_utf8_lossy(&probe.stderr).trim()));
+        // Um quadro avulso para descobrir o tamanho do cabeçalho. Com o aparelho ocupado ele às vezes vem
+        // cortado, então vale tentar de novo antes de desistir.
+        let mut header = probe_header(root, &serial);
+        for _ in 0..2 {
+            if header.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            header = probe_header(root, &serial);
         }
-        let (w, h) = (u32_at(&probe.stdout, 0), u32_at(&probe.stdout, 4));
-        let header = header_len(probe.stdout.len(), w, h).ok_or_else(|| format!("quadro de {} bytes não bate com {w}x{h}", probe.stdout.len()))?;
+        let header = header?;
 
         // Um único processo no dispositivo repete o screencap: sem custo de iniciar um programa por quadro.
         let mut cmd = avd::adb_command(root);

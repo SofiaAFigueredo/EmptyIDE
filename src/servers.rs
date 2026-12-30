@@ -85,7 +85,7 @@ pub fn android_jar(root: &Path) -> Option<PathBuf> {
 }
 
 /// Comando que inicia o servidor, já com o JDK do app e uma pasta de dados própria.
-pub fn command(root: &Path, lang: Lang, project: &Path) -> Result<Command, String> {
+pub fn command(root: &Path, lang: Lang, project: &Path, memory_mb: u32) -> Result<Command, String> {
     let java = crate::project::jdk_home(root).join("bin").join(if cfg!(windows) { "java.exe" } else { "java" });
     match lang {
         Lang::Java => {
@@ -94,12 +94,12 @@ pub fn command(root: &Path, lang: Lang, project: &Path) -> Result<Command, Strin
             let data = root.join("lsp").join("workspaces").join(project_key(project));
             std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
             let mut c = Command::new(java);
+            c.arg(format!("-Xmx{memory_mb}m"));
             c.args([
                 "-Declipse.application=org.eclipse.jdt.ls.core.id1",
                 "-Dosgi.bundles.defaultStartLevel=4",
                 "-Declipse.product=org.eclipse.jdt.ls.core.product",
                 "-Dlog.level=ERROR",
-                "-Xmx1G",
                 "-XX:+UseParallelGC",
                 "--add-modules=ALL-SYSTEM",
                 "--add-opens",
@@ -121,6 +121,8 @@ pub fn command(root: &Path, lang: Lang, project: &Path) -> Result<Command, Strin
             // O servidor procura o kotlin-stdlib no cache do Gradle; sem isso, funções de extensão como
             // `map` e `filter` não aparecem. O cache do app não fica em `~/.gradle`.
             c.env("JAVA_HOME", crate::project::jdk_home(root)).env("GRADLE_USER_HOME", root.join("gradle-home"));
+            // Sem limite, o Java deixa o servidor crescer até um quarto da memória do computador.
+            c.env("JAVA_OPTS", format!("-Xmx{memory_mb}m"));
             // Sem um projeto Gradle que o servidor consiga importar, o classpath vem de um script global
             // que lemos de uma pasta de configuração só do app (`XDG_CONFIG_HOME`).
             let config = write_kotlin_classpath(root).map_err(|e| format!("não consegui preparar o classpath do Kotlin: {e}"))?;
@@ -193,8 +195,8 @@ pub fn init_options(root: &Path, lang: Lang) -> Value {
 }
 
 /// Inicia e inicializa o servidor. Bloqueante (jdtls leva dezenas de segundos): chame de uma thread.
-pub fn start(root: &Path, lang: Lang, project: &Path) -> Result<Client, String> {
-    let mut cmd = command(root, lang, project)?;
+pub fn start(root: &Path, lang: Lang, project: &Path, memory_mb: u32) -> Result<Client, String> {
+    let mut cmd = command(root, lang, project, memory_mb)?;
     Client::start(&mut cmd, project, init_options(root, lang), Duration::from_secs(180))
 }
 
@@ -221,9 +223,9 @@ mod tests {
     fn nothing_is_installed_in_an_empty_sdk() {
         let root = tmp("lsp-empty");
         assert!(!installed(&root, Lang::Java) && !installed(&root, Lang::Kotlin));
-        assert!(command(&root, Lang::Java, &root).is_err());
-        assert!(command(&root, Lang::Kotlin, &root).is_err());
-        assert!(command(&root, Lang::Plain, &root).is_err());
+        assert!(command(&root, Lang::Java, &root, 1024).is_err());
+        assert!(command(&root, Lang::Kotlin, &root, 1024).is_err());
+        assert!(command(&root, Lang::Plain, &root, 1024).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -308,7 +310,7 @@ mod tests {
         let code = "public class Main {\n    public static void main(String[] args) {\n        System.\n    }\n}\n";
         std::fs::write(&file, code).unwrap();
         let t0 = Instant::now();
-        let client = start(&root, Lang::Java, &project).expect("iniciar o jdtls");
+        let client = start(&root, Lang::Java, &project, 1024).expect("iniciar o jdtls");
         println!("jdtls inicializado em {:?}", t0.elapsed());
         let uri = lsp::path_to_uri(&file);
         client.did_open(&uri, "java", 1, code).unwrap();
@@ -334,7 +336,7 @@ mod tests {
         let code = "fun main() {\n    val lista = listOf(1, 2, 3)\n    lista.ma\n}\n";
         std::fs::write(&file, code).unwrap();
         let t0 = Instant::now();
-        let client = start(&root, Lang::Kotlin, &project).expect("iniciar o kotlin-language-server");
+        let client = start(&root, Lang::Kotlin, &project, 1024).expect("iniciar o kotlin-language-server");
         println!("kotlin-language-server inicializado em {:?}", t0.elapsed());
         let uri = lsp::path_to_uri(&file);
         client.did_open(&uri, "kotlin", 1, code).unwrap();
@@ -377,7 +379,7 @@ class Main
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, code).unwrap();
             let t0 = Instant::now();
-            let client = start(&root, lang, &project).expect("iniciar o servidor");
+            let client = start(&root, lang, &project, 1024).expect("iniciar o servidor");
             let uri = lsp::path_to_uri(&path);
             client.did_open(&uri, language_id(lang).unwrap(), 1, code).unwrap();
             let col = "import android.os.Bu".len() as u32;
@@ -404,7 +406,7 @@ class Main
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, code).unwrap();
             let t0 = Instant::now();
-            let client = start(&root, lang, &project).expect("iniciar o servidor");
+            let client = start(&root, lang, &project, 1024).expect("iniciar o servidor");
             let uri = lsp::path_to_uri(&path);
             client.did_open(&uri, language_id(lang).unwrap(), 1, code).unwrap();
             let found = loop {
