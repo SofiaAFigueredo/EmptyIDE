@@ -1,234 +1,255 @@
-# EmptyIDE
+<p align="center">
+  <img src="assets/app-icon.png" alt="EmptyIDE logo: the empty set symbol" width="96">
+</p>
 
-Ambiente leve para criar apps Android™, escrito em Rust, com visual escuro e moderno.
-O binário de release tem cerca de 6 MB.
+<h1 align="center">EmptyIDE</h1>
 
-## O que o app faz
+<p align="center"><b>English</b> · <a href="README.pt-BR.md">Português (Brasil)</a></p>
 
-O app não traz o emulador dentro dele nem usa um SDK já instalado. Ele lê o catálogo oficial
-do Google (`dl.google.com/android/repository`), mostra as imagens de sistema com versão da API,
-tipo, ABI e tamanho, e baixa só o que o usuário escolher para uma pasta própria
-(`%LOCALAPPDATA%\EmptyIDE\sdk` no Windows, `~/.local/share/EmptyIDE/sdk` no Linux).
+<p align="center">
+  <img src="assets/coding.png" alt="The EmptyIDE pilot typing on a laptop, with a terminal beside them" width="220">
+</p>
 
-- Os termos de licença do Android SDK são mostrados e precisam ser aceitos antes do primeiro download.
-- Cada arquivo baixado é conferido pelo SHA-1 do catálogo antes de ser extraído.
-- O emulador oficial (~435 MB) e o `platform-tools` (~8 MB) são baixados uma vez; a imagem é a que o usuário escolhe.
-- O emulador precisa de aceleração por hardware (WHPX/Hyper-V no Windows), que é do sistema.
+A lightweight environment for building Android™ apps, written in Rust, with a modern dark look.
+The release binary is about 9 MB on Linux.
 
-## Instale só o que vai usar
+> The interface is currently in Portuguese. Where this page names a button or screen, it gives the
+> on-screen label in **bold** and the translation in parentheses.
 
-A tela **Componentes** (ícone dos blocos na barra da esquerda; abre sozinha na primeira vez) faz poucas
-perguntas e baixa apenas o que as respostas pedem. Dá para mudar quando quiser.
+## What the app does
 
-| Você marca | O que baixa |
+The app does not bundle the emulator and does not use an SDK that is already installed. It reads Google's
+official catalog (`dl.google.com/android/repository`), lists the system images with API level, type, ABI and
+size, and downloads only what you pick into its own folder (`%LOCALAPPDATA%\EmptyIDE\sdk` on Windows,
+`~/.local/share/EmptyIDE/sdk` on Linux).
+
+- The Android SDK license terms are shown and must be accepted before the first download.
+- Every downloaded file is checked against the catalog's SHA-1 before it is extracted.
+- The official emulator (~435 MB) and `platform-tools` (~8 MB) are downloaded once; the image is your choice.
+- The emulator needs hardware acceleration (WHPX/Hyper-V on Windows), which is provided by the system.
+
+## Install only what you will use
+
+The **Componentes** (Components) screen, the blocks icon on the left bar, which opens by itself the first
+time, asks a few questions and downloads only what the answers require. You can change them at any time.
+
+| You select | What is downloaded |
 |---|---|
-| Compilar neste computador | JDK (Eclipse Temurin 21), Gradle 9.8.2, plataforma e build-tools |
-| Autocomplete (Kotlin ou Java) | só o servidor da linguagem escolhida (e o JDK) |
-| Testar no celular por USB | só o adb (~8 MB) |
-| Testar no emulador | emulador (~435 MB), adb e a imagem que você escolher |
-| Código C/C++ | NDK e CMake |
-| Código-fonte do Android / linha de comando | os respectivos pacotes |
+| Build on this computer | JDK (Eclipse Temurin 21), Gradle 9.8.2, platform and build-tools |
+| Autocomplete (Kotlin or Java) | only the chosen language's server (and the JDK) |
+| Test on a phone over USB | only adb (~8 MB) |
+| Test on the emulator | emulator (~435 MB), adb and the image you pick |
+| C/C++ code | NDK and CMake |
+| Android source code / command-line tools | the corresponding packages |
 
-A mesma tela mostra quanto cada item ocupa em disco, marca o que não é usado pelas suas escolhas ou é
-versão antiga, e deixa **remover** (inclusive o cache do Gradle). O padrão é o mais leve que ainda cria e
-testa um app: Kotlin, compilar e rodar no próprio celular, sem emulador.
+The same screen shows how much disk each item takes, marks what your choices do not use or what is an old
+version, and lets you **remove** it (including the Gradle cache). The default is the lightest setup that can
+still create and test an app: Kotlin, building and running on your own phone, with no emulator.
 
-## Testar no celular
+## Testing on a phone
 
-Ative a **Depuração USB** no celular, ligue o cabo e aceite o aviso na tela dele. O celular aparece na aba
-Dispositivos e vira o destino de **Executar**, **Captura** e **Logcat**. O app usa o próprio servidor adb
-(porta 5038): se outro adb (por exemplo o de outra ferramenta) estiver aberto, feche-o. No Linux pode ser
-preciso instalar as regras udev do Android. A tela ao vivo dentro do app vale só para emuladores.
+Turn on **USB debugging** on the phone, plug in the cable and accept the prompt on its screen. The phone shows
+up in the **Dispositivos** (Devices) tab and becomes the target of **Executar** (Run), **Captura** (Screenshot)
+and **Logcat**. The app uses its own adb server (port 5038): if another adb (for example, from another tool) is
+running, close it. On Linux you may need to install the Android udev rules. The live screen inside the app
+works with emulators only.
 
-## Menos calor e memória
+## Layout preview
 
-O **modo econômico** (ligado por padrão) compila com 2 trabalhadores em prioridade baixa, encerra o daemon
-do Gradle depois de 2 minutos parado e ao fechar o app, e limita o emulador a 2 núcleos. Compilar fica
-mais lento. Ele reduz o uso, mas não garante um limite de temperatura.
+With a `res/layout` XML open, a drawing of the screen appears on the right and follows what you type (hide it
+from the **Exibir** (View) menu). It approximates the most common widgets and attributes without running the app.
 
-## Limite de temperatura (Linux)
+## Less heat and memory
 
-Em Componentes, **Temperatura máxima**, cada pessoa escolhe até quantos °C aceita que o computador esquente
-(65 a 95; o padrão é 75). O app lê o maior sensor de CPU em `/sys/class/hwmon` duas vezes por segundo e,
-5 °C antes do limite, **pausa** o que ele iniciou (compilação, daemons do Gradle, emulador, autocomplete,
-terminal e extração de pacotes); quando esfria, continua de onde parou. A barra de status mostra a
-temperatura e avisa quando está pausado.
+**Economy mode** (on by default) builds with 2 low-priority workers and limits the emulator to 2 cores.
+Builds take longer. It lowers usage but does not guarantee a temperature limit. To save memory, it also uses
+the serial garbage collector in Gradle (unless the project picked another one) and, on emulators up to
+Android 7, starts them with 768 MB and without Vulkan.
 
-Não é uma garantia: outros programas do computador não são controlados, o adb não é pausado, e um pico
-curto ainda pode passar do limite. Com limite baixo num computador quente, a compilação demora muito mais.
-Se o app for morto à força enquanto está pausado, o que rodava de dentro do SDK continua quando ele abrir
-de novo.
+**Autocomplete** is toggled from the status bar button (or Ctrl+K) and has two modes:
 
-## Criar e compilar um projeto
+- **Leve** (Light, default): written in Rust, no Java needed. Suggests keywords, names from the project,
+  Android classes (adding the `import`) and methods of a variable whose type is written in the file. It does
+  not report errors.
+- **Completo** (Full): the language server (jdtls or kotlin-language-server), with errors as you type. The same
+  menu sets each server's maximum memory, from 512 MB to 4 GB (default 1 GB).
 
-Na tela inicial ou no menu Arquivo, **Novo projeto** gera um app Kotlin ou Java, conforme a escolha em Componentes (plugin do Android para Gradle 9.4.1, Kotlin embutido,
-sem AndroidX) e **Compilar** (o martelo na barra de ferramentas, ou o menu Executar) roda `gradle assembleDebug` com o JDK, o SDK e o cache do Gradle do próprio
-app, mostrando a saída no painel inferior. **Executar** instala o APK no primeiro emulador em
-execução e abre o app. Verificado de ponta a ponta: o projeto novo compila em ~1 min (depois de baixar
-o plugin e as dependências), gera um APK de ~855 KB e aparece na tela do emulador.
-`cargo test builds_a_new_project -- --ignored --nocapture`
+**Light build** (on by default, in Components) produces the test APK without Gradle, using aapt2, kotlinc or
+javac, d8, zipalign and apksigner. It works for single-module projects without external libraries; the others
+go to Gradle, and the output panel says why. For Kotlin it uses the compiler that ships with the Kotlin
+autocomplete server.
 
-O app grava o `package.xml` de cada pacote instalado, como o sdkmanager faz; sem ele o AGP não reconhece
-a plataforma como instalada.
+In Components, **Fechar o Gradle** (Close Gradle) sets when an idle daemon is stopped: after 2 (default), 10
+or 30 minutes, or never. Unless it is set to **Deixar aberto** (Keep open), the daemon is also stopped when the
+app exits. On Linux this covers daemons of any Gradle version that use the app's folder.
 
-## Qual imagem escolher
+When the display is wired to the integrated GPU (Intel or AMD) and the computer also has an NVIDIA card, the
+app loads only the integrated driver. `EMPTYIDE_GPU=todas` turns this off. Google's catalog is only downloaded
+when you open Components or Devices.
 
-Medido neste computador (Windows 11, WHPX), emulador 37.2:
+## Temperature limit (Linux)
 
-| Imagem | Download | Boot | Mostra a tela? |
+In Components, **Temperatura máxima** (Maximum temperature), you choose how hot the computer may get
+(65 to 95 °C; default 75). Twice a second the app reads the hottest CPU core from `/sys/class/hwmon` (board
+sensors count only when the processor does not report a temperature) and, 5 °C before the limit, **pauses**
+what it started (build, Gradle daemons, emulator, autocomplete, terminal and package extraction); once it
+cools down, they resume where they stopped. The status bar shows the temperature and tells you when things
+are paused.
+
+This is not a guarantee: other programs on the computer are not controlled, adb is not paused, and a short
+spike can still go over the limit. With a low limit on a hot computer, builds take much longer. If the app is
+force-killed while paused, whatever was running from inside the SDK resumes when it is opened again.
+
+## Creating and building a project
+
+From the home screen or the File menu, **Novo projeto** (New project) generates a Kotlin or Java app,
+according to the choice in Components (Android Gradle plugin 9.4.1, built-in Kotlin, no AndroidX).
+**Compilar** (Build: the hammer on the toolbar, or the Run menu) runs `gradle assembleDebug` with the app's
+own JDK, SDK and Gradle cache, showing the output in the bottom panel. **Executar** (▶) saves the files,
+builds, installs on the chosen device and opens the app. Verified end to end: a new project builds in about a
+minute (after downloading the plugin and dependencies), produces an APK of about 855 KB and shows up on the
+emulator screen:
+
+```bash
+cargo test builds_a_new_project -- --ignored --nocapture
+```
+
+The app writes each installed package's `package.xml`, as sdkmanager does; without it AGP does not recognize
+the platform as installed.
+
+## Which image to pick
+
+Measured on a Windows 11 computer (WHPX), emulator 37.2:
+
+| Image | Download | Boot | Draws the screen? |
 |---|---|---|---|
-| `android-10;default;x86` | 72 MB | ~8 s | sim, mas o app do modelo exige API 24+ |
-| `android-24;default;x86` | 299 MB | ~14 s | **sim; é a recomendada** (menor que roda o app do modelo) |
-| `android-30;google_atd;x86_64` | 614 MB | 30 a 175 s | **não**: as imagens ATD rodam o app, mas não desenham a interface (a captura sai preta) |
+| `android-10;default;x86` | 72 MB | ~8 s | yes, but the template app requires API 24+ |
+| `android-24;default;x86` | 299 MB | ~14 s | **yes; this is the recommended one** (smallest that runs the template app) |
+| `android-30;google_atd;x86_64` | 614 MB | 30 to 175 s | **no**: ATD images run the app but do not draw the UI (screenshots come out black) |
 
-O app marca como "recomendada" a menor imagem com API 24 ou mais que não seja ATD.
+The app marks as **recomendada** (recommended) the smallest non-ATD image with API 24 or higher.
 
-## Espaço em disco
+## Disk space
 
-As imagens vêm compactadas: baixar 614 MB vira 3 GB, e a API 10 gera um `userdata.img` de 2 GB quase
-todo de zeros. O app extrai arquivos grandes como **esparsos** (os blocos de zeros não ocupam disco) e o
-botão **Compactar imagens** faz o mesmo nas já instaladas. Medido nas três imagens acima:
-`system-images` foi de **6,4 GB para 2,2 GB** em disco, e elas continuam iniciando.
+Images come compressed: a 614 MB download becomes 3 GB, and API 10 creates a 2 GB `userdata.img` that is
+almost all zeros. The app extracts large files as **sparse** files (blocks of zeros take no disk space), and
+the **Compactar imagens** (Compact images) button does the same for images already installed. Measured on the
+three images above: `system-images` went from **6.4 GB to 2.2 GB** on disk, and they still boot.
 
-## Estado atual
+## Logcat and terminal
 
-- [x] Moldura do app: menu no topo, navegação lateral, abas com barra de ferramentas, painel de saída, barra de status
-- [x] Tela inicial com projetos recentes e atalhos, e busca rápida (Ctrl+K)
-- [x] Explorador de arquivos e editor de texto com abas (Ctrl+S salva)
-- [x] Limite de temperatura escolhido pela pessoa, pausando o que o app roda (Linux)
-- [x] Componentes: instalar só o que vai usar, ver o espaço em disco e remover
-- [x] Rodar, capturar e ver o Logcat num celular por USB
-- [x] Gerenciador de download do emulador com escolha da imagem
-- [x] Syntax highlight (Kotlin, Java, XML) e números de linha
-- [x] Criar, iniciar, parar e excluir AVDs
-- [x] Logcat (filtro por nível e texto) e terminal integrado, em abas no painel inferior
-- [x] Build via Gradle, com erros do Kotlin, javac e aapt2 clicáveis no painel de saída
-- [x] Executar: instala o APK no emulador e abre o app; Captura salva a tela do emulador
-- [x] Simulador: tela ao vivo no painel, mouse como dedo, teclado e botões de hardware
-- [x] Busca no editor (com substituição), busca em arquivos e criar arquivo e pasta pelo app
-- [x] Autocomplete via LSP para Java (jdtls) e Kotlin (kotlin-language-server), com classes do Android
+The bottom panel has the tabs **Saída** (Output: downloads, Gradle, emulator), **Problemas** (Problems),
+**Logcat** and **Terminal**.
 
-## Logcat e terminal
+- **Logcat:** reads `adb logcat -v threadtime`, filtered by level and text (tag, package, message), keeping up
+  to 20,000 lines in memory.
+- **Terminal:** each line you type runs in `cmd` (or `sh`) in the project folder, with `adb`, `gradle` and
+  `java` on the PATH and `JAVA_HOME` pointing to the app's JDK. It has `cd`, `clear`, history (↑/↓) and a Stop
+  button. It is not a PTY, so interactive programs (vim, REPLs) do not work. It uses no terminal library, to
+  keep the binary small.
 
-O painel inferior tem três abas: **Saída** (downloads, Gradle, emulador), **Logcat** e **Terminal**.
+## Simulator (the app's screen inside the IDE)
 
-- **Logcat:** lê `adb logcat -v threadtime` do primeiro emulador em execução, com filtro por nível e por
-  texto (tag, pacote, mensagem) e até 20 mil linhas em memória. Verificado no emulador: milhares de linhas
-  interpretadas e uma linha escrita pelo teste chegou com a tag e o nível certos.
-- **Terminal:** cada linha digitada roda no `cmd` (ou `sh`) na pasta do projeto, com `adb`, `gradle` e
-  `java` já no PATH e `JAVA_HOME` apontando para o JDK do app. Tem `cd`, `clear`, histórico (↑/↓) e o botão
-  Parar. Não é um PTY: programas interativos (vim, REPLs) não funcionam. Não usa nenhuma biblioteca de
-  terminal, para o binário continuar pequeno.
+The emulator runs **headless** and its screen appears in a panel on the right (the phone icon on the toolbar,
+or automatically when you start an emulator or use **Run**). You use the app as you would on a phone:
 
-## Simulador (a tela do app dentro do app)
+- The **mouse** is your finger: click to tap, drag to swipe (in real time), wheel to scroll.
+- **Keyboard:** after clicking the panel, typed text, Enter, Backspace, Delete, Tab, arrows and Esc (Back) go
+  to the app.
+- **Buttons:** Back, Home, Recents, Power, Vol + and Vol -.
+- Tick **Emulador em janela separada** (Emulator in a separate window) in the Devices tab to use the
+  emulator's own window.
 
-O emulador roda **sem janela** e a tela dele aparece num painel à direita do app (ícone do celular na barra
-de ferramentas, ou automaticamente ao iniciar um emulador e ao usar **Executar**). Dá para usar o app como num
-celular:
+No video library or gRPC is involved, to keep the binary small: a single `screencap` process on the device
+streams raw frames (about **8 to 9 frames per second**, measured on a 480x800 emulator without GPU
+acceleration), and touches are written straight to the emulator's multitouch input device with `sendevent`,
+which allows real dragging and not just tapping.
 
-- **Mouse** é o dedo: clicar toca, arrastar arrasta (em tempo real) e a roda do mouse rola a tela.
-- **Teclado**: depois de clicar no painel, o texto digitado e Enter, Backspace, Delete, Tab, setas e Esc
-  (Voltar) vão para o app.
-- **Botões**: Voltar, Início, Recentes, Energia, Vol + e Vol -.
-- Marque **Emulador em janela separada** na aba Dispositivos para usar a janela do próprio emulador.
+Limitations: the screen does not rotate; there is no multitouch (pinch) and no sensors; the frame rate depends
+on the emulator; ATD images do not draw the UI, so the panel shows black.
 
-Como funciona (sem biblioteca de vídeo nem gRPC, para o binário continuar pequeno): um único processo
-`screencap` no dispositivo transmite os quadros crus (cerca de **8 a 9 quadros por segundo** medidos num
-emulador 480x800 sem placa de vídeo), e o toque é gravado direto no dispositivo de entrada multitoque do
-emulador com `sendevent`, o que permite arrastar de verdade, e não só tocar.
+## Finding and creating files
 
-Verificado de ponta a ponta, num app compilado pelo próprio app: um clique de mouse no painel contou 1 no
-botão do app, arrastar para fora do botão não contou, e o texto digitado chegou ao campo e foi apagado.
-O app de exemplo gerado tem um botão contador e um campo de texto justamente para isso.
+- **Ctrl+F** searches the open file (**Enter** / **F3** next, **Shift+Enter** / **Shift+F3** previous,
+  **Aa** match case, **Esc** close). **Ctrl+H** adds replace and replace all.
+- **Ctrl+Shift+F** searches every file in the project. It skips `.git`, `build`, `.gradle`, binaries, files
+  over 1 MB and non-UTF-8 files, stops at 2,000 results and searches **saved** files.
+- **Novo arquivo** (New file) and **Nova pasta** (New folder) in the Explorer accept subfolders
+  (`app/src/Screen.kt`). A `.kt` or `.java` file under `src/<set>/java|kotlin/...` starts with the right
+  `package` and an empty class. Names that leave the folder, absolute paths, names reserved by Windows and
+  files that already exist are refused.
 
-Limitações: a tela não gira (o toque é gravado nas coordenadas do painel em pé); não há multitoque
-(pinça) nem sensores; a taxa de quadros depende do emulador (sem placa de vídeo é a do `screencap`);
-as imagens ATD não desenham a interface e o painel mostra preto.
+## Problems (underlined errors)
 
-## Buscar e criar arquivos
+Errors and warnings appear in the editor from two sources:
 
-- **Ctrl+F** abre a barra de busca do arquivo aberto: todas as ocorrências ficam com fundo amarelo e a atual
-  em laranja; **Enter** / **F3** vão para a próxima e **Shift+Enter** / **Shift+F3** para a anterior, dando a
-  volta no arquivo. **Aa** diferencia maiúsculas e minúsculas, **Esc** fecha.
-- **Ctrl+H** mostra a substituição: **Substituir** troca a ocorrência atual e pula para a próxima, e **Todas** troca
-  tudo (vale como edição normal: o arquivo fica modificado até você salvar com Ctrl+S).
-- **Ctrl+Shift+F** abre a busca em todos os arquivos do projeto (ícone da lupa): os resultados chegam aos poucos,
-  agrupados por arquivo, e clicar abre o arquivo e já seleciona a ocorrência. Ignora `.git`, `build`, `.gradle`,
-  binários, arquivos acima de 1 MB e o que não é UTF-8; para em 2.000 resultados. Busca nos arquivos **salvos**.
-- **Novo arquivo** e **Nova pasta** no Explorador criam na pasta escolhida (clique numa pasta da árvore, ou use o
-  botão direito nela). O nome pode ter subpastas (`app/src/Tela.kt`). Um `.kt` ou `.java` dentro de
-  `src/<conjunto>/java|kotlin/...` já nasce com o `package` certo e uma classe vazia, e o arquivo abre no editor.
-  Nomes que saem da pasta (`..`), caminhos absolutos, caracteres e nomes reservados do Windows (`con`, `nul`…) e
-  o que já existe são recusados, sem sobrescrever nada.
+- **Language servers (LSP):** jdtls (Java) and kotlin-language-server underline problems as you type.
+- **Gradle:** errors from the last build (Kotlin, javac and aapt2) are underlined and listed even with the
+  file closed. Editing the file clears its Gradle problems until the next build.
 
-Testado dirigindo o app com eventos de teclado simulados (sem janela): atalhos, digitação nas caixas, navegação,
-substituição, busca em arquivos e criação, além dos testes unitários da busca, da substituição e da validação de nomes.
+Hover to read the message. The Problems tab lists everything, and the status bar shows the count.
 
-## Problemas (erros sublinhados)
-
-Erros e avisos aparecem no editor, de duas fontes que se somam:
-
-- **Servidores de linguagem (LSP):** enquanto você digita, o jdtls (Java) e o kotlin-language-server publicam o
-  que está errado e o app sublinha o trecho (vermelho para erro, amarelo para aviso). Corrigiu, o sublinhado some.
-- **Gradle:** os erros da última compilação (Kotlin, javac e aapt2) são sublinhados no arquivo e listados
-  mesmo com o arquivo fechado. Editar o arquivo apaga os problemas do Gradle dele, porque as posições deixam
-  de valer até a próxima compilação.
-
-Passar o mouse sobre o trecho mostra a mensagem (`Erro (Java): …`). A aba **PROBLEMAS** do painel inferior lista
-tudo (erros primeiro; clicar abre o arquivo na linha) e a barra de status mostra a contagem.
-
-Verificado com os servidores reais, dirigindo o editor por eventos de teclado simulados: digitar uma aspa
-solta num `.java` gerou o erro `String literal is not properly closed…` na linha certa, e um erro de
-compilação do Gradle apareceu na lista, foi sublinhado em `naoExiste` e sumiu ao editar. Nos servidores, o
-erro de tipo `int x = "texto"` (Java) e `val x: Int = "texto"` (Kotlin) chegou com a posição exata e sumiu
-depois de corrigir (o Java levou ~35 s na primeira vez, com o servidor iniciando a frio; o Kotlin ~9 s).
-
-Limitações: o sublinhado é reto (o egui não tem ondulado); só há diagnósticos de Java e Kotlin (XML não);
-o servidor só analisa arquivos abertos; erros que dependem de dependências do `build.gradle` (o import do
-Gradle está desligado no jdtls) podem não aparecer até compilar.
+Limitations: the underline is straight; only Java and Kotlin are diagnosed (not XML); the server analyzes open
+files only; errors that depend on `build.gradle` dependencies may only appear when you build.
 
 ## Autocomplete (LSP)
 
-O editor sugere código em Java e Kotlin falando LSP com servidores que o app baixa quando marcado em Componentes
-(e inicia só quando há um arquivo da linguagem aberto): **Ctrl+Espaço** ou digitar `.` abre a lista; ↑/↓ escolhem,
-**Enter/Tab** aceitam e **Esc** fecha. Se a sugestão for um snippet (`map { transform }`), o espaço
-reservado fica selecionado para a próxima digitação substituí-lo.
+In full mode the editor talks LSP with servers the app downloads when selected in Components, and starts them
+only when a file of that language is open: **Ctrl+Space** or typing `.` opens the list; ↑/↓ choose,
+**Enter/Tab** accept, **Esc** closes.
 
-| Linguagem | Servidor | Download | Observação |
+| Language | Server | Download | Note |
 |---|---|---|---|
-| Java | Eclipse JDT LS 1.61.0 (EPL-2.0) | 49 MB | a 1.62+ exige Java 25 e o JDK do app é o 21; SHA-256 conferido |
-| Kotlin | kotlin-language-server 1.3.13 (MIT) | 83 MB | o GitHub não publica hash; o SHA-256 fica fixado no código |
+| Java | Eclipse JDT LS 1.61.0 (EPL-2.0) | 49 MB | 1.62+ requires Java 25 and the app's JDK is 21; SHA-256 checked |
+| Kotlin | kotlin-language-server 1.3.13 (MIT) | 83 MB | GitHub publishes no hash; the SHA-256 is pinned in the code |
 
-Verificado com os servidores reais, incluindo o editor dirigido por eventos de teclado simulados:
-`System.` → `out`, `lista.ma` → `map`, e `import android.os.Bu` → `Bundle` nas duas linguagens.
+Limitations: Gradle import is turned off, so the classpath is `android.jar` plus the standard library, not the
+`build.gradle` dependencies; each server is a Java process; there is no go-to-definition.
 
-Limitações: o servidor Kotlin devolve no máximo 75 itens (o app pede de novo conforme se digita); logo
-depois de abrir um arquivo a primeira resposta pode vir vazia, enquanto o servidor analisa (o app avisa e
-basta repetir o atalho); o import do Gradle é desligado, então o classpath é a `android.jar` mais a
-biblioteca padrão e não as dependências do `build.gradle`; cada servidor é um processo Java (o jdtls
-reserva até 1 GB de memória). Não há ir-para-definição.
+**Ctrl+K** opens quick search: commands, recent projects and files of the open project.
 
-**Ctrl+K** abre a busca rápida: comandos, projetos recentes e arquivos do projeto aberto.
+## Opening a project
 
-## Rodar
+**Abrir projeto…** (Open project) and **Abrir arquivo…** (Open file, Ctrl+O) use the system file dialog (on
+Linux, through `zenity` or `kdialog`; with neither, the Explorer shows a field to type the path). Opening a
+file from another project opens that project too. The Explorer starts at the app's code, joins single-child
+folders into one line (`java/com/example/app`) and hides `.gradle`, `.idea`, `.kotlin` and `build`, which you
+can show with **Mostrar pastas geradas** (Show generated folders).
+
+## Running
+
+You need a recent stable Rust toolchain.
 
 ```bash
 cargo run --release
+```
+
+```bash
 cargo test
 ```
 
-`cargo test` é o teste do dia a dia. Os outros ficam marcados como ignorados porque dependem do que está
-instalado: rodar `cargo test -- --ignored` sem os componentes faz a maioria falhar. Para
-rodar um deles, instale antes pelo app (em Componentes) o que o teste usa (alguns também
-pedem variáveis `EMPTYIDE_*`, ditas no comentário) e chame pelo nome:
+`cargo test` is the everyday test run. The other tests are marked as ignored because they depend on what is
+installed, so running `cargo test -- --ignored` without the components makes most of them fail. To run one of
+them, first install what it uses through the app (in Components; some also read `EMPTYIDE_*` variables,
+described in their comments) and call it by name:
 
 ```bash
 cargo test gradle_errors_become_problems -- --ignored --nocapture
 ```
 
-## Marcas
+## Source layout
 
-Android™ e Google Play são marcas da Google LLC (*Android is a trademark of Google LLC*). O EmptyIDE é
-um projeto independente, sem vínculo, patrocínio ou aprovação do Google. Os componentes do SDK do Android
-são baixados do Google sob os termos de licença do Android SDK, que você lê e aceita dentro do app. As
-demais marcas pertencem aos seus donos.
+| Folder | Contents |
+|---|---|
+| `src/app` | The window: menu, navigation, tabs, home screen, Components and quick search |
+| `src/android` | SDK, project, build, emulator, phone, simulator and Logcat |
+| `src/editor` | Highlighting, autocomplete, language servers, search, problems and layout preview |
+| `src/system` | Terminal, temperature, Gradle daemons, GPU and recent projects |
+| `src/ui` | Branding, theme, icons and system file dialogs |
+
+## Trademarks
+
+Android™ and Google Play are trademarks of Google LLC. EmptyIDE is an independent project and is not
+affiliated with, sponsored or approved by Google. The Android SDK components are downloaded from Google under
+the Android SDK license terms, which you read and accept inside the app. Other trademarks belong to their
+owners.
