@@ -7,7 +7,7 @@
 <p align="center"><a href="README.md">English</a> · <b>Português (Brasil)</b></p>
 
 <p align="center">
-  <img src="assets/coding.png" alt="O piloto do EmptyIDE digitando no notebook, com o terminal ao lado" width="220">
+  <img src="assets/readme-pilot.png" alt="O piloto do EmptyIDE encostado, de braços cruzados, em frente a um terminal, ao lado de um grande símbolo de conjunto vazio azul" width="460">
 </p>
 
 Ambiente leve para criar apps Android™, escrito em Rust, com visual escuro e moderno.
